@@ -49,8 +49,10 @@ node dist/db/migrate.js  # production / container
 | 017 | Bộ trường theo nhóm sản phẩm × khâu có phiên bản (`field_schemas`), `trace_events.field_schema_id` |
 | 018 | Trạng thái lô (`status`, `lost_quantity`), `batch_holds`, `transfers` (bàn giao hai chiều), kiểu sự kiện quyền giữ hàng, `occurred_at`, hash v4, cảnh báo mới |
 | 019 | Dữ liệu tham chiếu có nguồn và ghi đè theo doanh nghiệp: `conversion_factors`, `process_ratios`, `yield_caps`, `product_settings` |
+| 020 | Đóng cảnh báo phải có lý do và nằm trong chuỗi băm: kiểu sự kiện `ANOMALY_RESOLVED` (ghi được cả trên lô đã thu hồi, đã dùng hết, đã huỷ); `anomalies.resolution`, `resolution_reason` (≥ 20 ký tự), `resolve_event_id`; trigger `anomalies_guard` (cảnh báo đã đóng không mở lại hay sửa được, đóng phải trỏ tới đúng sự kiện của nó), cấm xoá |
+| 021 | Link xác nhận nhập khẩu gửi thẳng email bên mua: `receipt_invitations` (chỉ lưu SHA-256 của token, dùng một lần, thu hồi được, mỗi lô tối đa một link đang mở); cảnh báo `RECEIPT_EMAIL_MATCHES_TENANT` |
 
-Nghiệp vụ của 015–019: **[SPEC_PHASE1_5.md](SPEC_PHASE1_5.md)**.
+Nghiệp vụ của 015–019: **[SPEC_PHASE1_5.md](SPEC_PHASE1_5.md)**. 020–021 là phần "làm ngay" của đợt rà soát nghiệp vụ sau giai đoạn 1.5.
 
 Từ migration 013, database cần image **`postgis/postgis:16-3.4-alpine`** (docker-compose, Testcontainers và CI đều đã dùng image này).
 

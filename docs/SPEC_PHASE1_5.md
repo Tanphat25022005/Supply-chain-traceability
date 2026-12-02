@@ -220,12 +220,23 @@ nhận nhận hàng.
 ### 4.3 Xác nhận của bên nhập khẩu
 
 1. `EXPORTER` ghi khâu Xuất khẩu (số tờ khai, container, cảng).
-2. Tạo **link nhận hàng** (`POST /api/trace/{batchId}/receipt-links`): JWT mục đích
-   `import-receipt`, hiệu lực 1–90 ngày.
+2. Nhà xuất khẩu nhập tên và **email bên mua** (`POST /api/trace/{batchId}/receipt-links`).
+   Máy chủ tự gửi link tới email đó (SMTP, migration 021); API chỉ trả địa chỉ đã che
+   (`i***@buyer.com`), **không bao giờ trả link hay token**. Database chỉ lưu SHA-256 của
+   token. Link dùng một lần, hiệu lực 1–90 ngày, thu hồi được, gửi lại được (gửi lại = thu
+   hồi link cũ, gửi token mới tới cùng địa chỉ). Không gửi được tới email của chính thành
+   viên trong không gian làm việc.
 3. Bên mua mở `/receipt?batch=…&token=…` (không cần tài khoản), nhập khối lượng nhận,
    tình trạng (`GOOD` / `DAMAGED` / `REJECTED`) và nơi nhận ⇒ khâu `IMPORT_RECEIPT` được
-   ghi dưới tên bên nhập khẩu. Nhận thiếu so với lúc xuất ⇒ `QUANTITY_DISCREPANCY`.
+   ghi dưới tên bên nhập khẩu, kèm claim `buyerEmailDomain` và `receiptInvitationId`.
+   Nhận thiếu so với lúc xuất ⇒ `QUANTITY_DISCREPANCY`. Tên miền email bên mua trùng tên
+   miền của thành viên (hoặc trùng đúng địa chỉ, với hộp thư miễn phí như gmail) ⇒
+   `RECEIPT_EMAIL_MATCHES_TENANT`.
 4. Khi lô đã ở khâu nhận hàng, link không ghi thêm được nữa.
+
+Giới hạn: nhà xuất khẩu vẫn có thể nhập một email do chính họ kiểm soát. Cách làm trên
+khiến việc này khó hơn và để lại dấu vết trong chuỗi băm, nhưng không loại bỏ được; muốn
+loại bỏ hẳn cần bên mua có danh tính độc lập (khoá ký riêng hoặc GS1 GLN đã xác thực).
 
 ---
 
@@ -251,7 +262,12 @@ nhận nhận hàng.
   (thêm `cascade`).
 - Bàn giao: `GET /api/transfers/incoming|outgoing`, `POST /api/transfers/{id}/respond`,
   `POST /api/transfers/{id}/cancel`.
-- Nhận hàng: `POST /api/trace/{id}/receipt-links`, `GET|POST /api/trace/public/{id}/receipt`.
+- Nhận hàng: `GET|POST /api/trace/{id}/receipt-links`, `POST /api/trace/{id}/receipt-links/{linkId}/resend`,
+  `DELETE /api/trace/{id}/receipt-links/{linkId}`, `GET|POST /api/trace/public/{id}/receipt`.
+- Đóng cảnh báo: `PATCH /api/admin/anomalies/{id}/resolve` với `{ resolution, reason }`
+  (`EXPLAINED` / `CORRECTED` / `FALSE_POSITIVE`, lý do ≥ 20 ký tự). Lời giải trình được
+  ghi thành sự kiện `ANOMALY_RESOLVED` trong chuỗi băm của lô (migration 020); người đã ghi
+  sự kiện bị cảnh báo không được tự đóng.
 - Báo cáo: `GET /api/stats/report?workflowCode=…` thêm `statusBreakdown`, `losses`.
 
 ## Giao diện
