@@ -58,7 +58,7 @@ export default function HandOffPanel({
   }
 
   if (pending) {
-    const mine = pending.fromActorId === me.id || me.role === 'ADMIN'
+    const mine = pending.fromActorId === me.id
     return (
       <section className={cardClass({ className: 'space-y-2 border-sky-200/80 dark:border-sky-500/20' })}>
         <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">

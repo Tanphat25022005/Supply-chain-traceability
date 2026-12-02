@@ -316,7 +316,7 @@ export default function BatchDetail() {
   const openAnomalies = anomalies.filter((a) => !a.resolved)
   const waitingSince = batch.lastEventAt ?? batch.createdAt
   const pending = custody?.transfers.find((t) => t.status === 'PENDING')
-  const forMe = pending && actor && (pending.toActorId === actor.id || actor.role === 'ADMIN') ? pending : undefined
+  const forMe = pending && actor && pending.toActorId === actor.id ? pending : undefined
   const openHold = custody?.holds.find((h) => !h.releasedAt)
   const remaining = remainingOf(batch)
   const holder = batch.assignedToActorId ?? actor?.id

@@ -321,6 +321,7 @@ export type CustodyEventKind =
   | 'RELEASE'
   | 'RECALL'
   | 'DISPOSE'
+  | 'ANOMALY_RESOLVED'
 export type EventKind = 'OBSERVE' | TransformationKind | CustodyEventKind
 
 export const TRANSFORMATION_LABELS: Record<TransformationKind, string> = {
@@ -340,6 +341,7 @@ export const CUSTODY_EVENT_LABELS: Record<CustodyEventKind, string> = {
   RELEASE: 'Giải toả',
   RECALL: 'Thu hồi',
   DISPOSE: 'Huỷ lô',
+  ANOMALY_RESOLVED: 'Giải trình cảnh báo',
 }
 
 export function isStageEvent(kind: EventKind | undefined): boolean {
@@ -438,6 +440,7 @@ export type AnomalyType =
   | 'RECALL_INVESTIGATION'
   | 'QC_CONDITION'
   | 'CONFLICT_OF_INTEREST'
+  | 'RECEIPT_EMAIL_MATCHES_TENANT'
 
 export type AnomalySeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 
@@ -452,7 +455,20 @@ export const ANOMALY_TYPE_LABELS: Record<AnomalyType, string> = {
   RECALL_INVESTIGATION: 'Liên quan lô bị thu hồi',
   QC_CONDITION: 'Đạt có điều kiện',
   CONFLICT_OF_INTEREST: 'Xung đột lợi ích',
+  RECEIPT_EMAIL_MATCHES_TENANT: 'Email bên mua trùng nội bộ',
 }
+
+/** How an alert was closed — always with a written reason, recorded in the hash chain. */
+export type AnomalyResolution = 'EXPLAINED' | 'CORRECTED' | 'FALSE_POSITIVE'
+
+export const RESOLUTION_LABELS: Record<AnomalyResolution, string> = {
+  EXPLAINED: 'Đã giải trình',
+  CORRECTED: 'Đã khắc phục',
+  FALSE_POSITIVE: 'Cảnh báo nhầm',
+}
+
+/** A resolution reason must be at least this long (the server refuses shorter ones). */
+export const MIN_RESOLUTION_REASON = 20
 
 export const SEVERITY_LABELS: Record<AnomalySeverity, string> = {
   CRITICAL: 'Nghiêm trọng',
@@ -472,6 +488,11 @@ export interface Anomaly {
   resolved: boolean
   resolvedBy?: string
   resolvedAt?: string
+  /** Absent on alerts closed before reasons were required. */
+  resolution?: AnomalyResolution
+  resolutionReason?: string
+  /** The ANOMALY_RESOLVED ledger event that closed it. */
+  resolveEventId?: string
 }
 
 export interface TraceResult {
@@ -505,6 +526,8 @@ export interface PublicTrace {
   isValid: boolean
   /** Unresolved anomalies only. */
   hasAnomalies: boolean
+  /** Every alert raised on the lot, and how many were closed with a recorded reason. */
+  anomalySummary?: { total: number; open: number; resolved: number }
   journey: PublicJourneyStep[]
   /** Present when the lot was assembled from other lots. */
   origins?: {
@@ -941,12 +964,32 @@ export const traceApi = {
     client.post<{ token: string; expiresAt: string }>(`/trace/${batchId}/verification-links`, { days }).then((r) => r.data),
 }
 
-/** The foreign buyer confirms what arrived — by a link the exporter sends; no account needed. */
+/** A receipt link as the exporter sees it: never the link itself, the address only masked. */
+export interface ReceiptLinkView {
+  id: string
+  batchId: string
+  importerActorId: string
+  /** e.g. "i***@buyer.com" */
+  sentTo: string
+  createdAt: string
+  expiresAt: string
+  usedAt?: string
+  revokedAt?: string
+  status: 'OPEN' | 'USED' | 'REVOKED' | 'EXPIRED'
+}
+
+/**
+ * The foreign buyer confirms what arrived — by a link the server emails to
+ * them; no account needed. The exporter never sees the link.
+ */
 export const receiptApi = {
-  createLink: (batchId: string, importerName: string, days: number) =>
-    client
-      .post<{ token: string; expiresAt: string; importerActorId: string }>(`/trace/${batchId}/receipt-links`, { importerName, days })
-      .then((r) => r.data),
+  sendLink: (batchId: string, body: { importerName: string; email: string; days: number }) =>
+    client.post<ReceiptLinkView>(`/trace/${batchId}/receipt-links`, body).then((r) => r.data),
+  listLinks: (batchId: string) => client.get<ReceiptLinkView[]>(`/trace/${batchId}/receipt-links`).then((r) => r.data),
+  resendLink: (batchId: string, linkId: string, days: number) =>
+    client.post<ReceiptLinkView>(`/trace/${batchId}/receipt-links/${linkId}/resend`, { days }).then((r) => r.data),
+  revokeLink: (batchId: string, linkId: string) =>
+    client.delete<ReceiptLinkView>(`/trace/${batchId}/receipt-links/${linkId}`).then((r) => r.data),
   info: (batchId: string, token: string) =>
     client.get<ReceiptInfo>(`/trace/public/${batchId}/receipt`, { params: { token } }).then((r) => r.data),
   confirm: (batchId: string, body: { token: string; receivedQuantity: number; condition: 'GOOD' | 'DAMAGED' | 'REJECTED'; location: string; notes?: string }) =>
@@ -1055,8 +1098,8 @@ export const adminApi = {
     client.get<PaginatedResult<AuditLogEntry>>('/admin/audit-logs', { params: { page, pageSize } }).then((r) => r.data),
   anomalies: (params: { page?: number; pageSize?: number; resolved?: boolean; severity?: AnomalySeverity }) =>
     client.get<PaginatedResult<Anomaly>>('/admin/anomalies', { params }).then((r) => r.data),
-  resolveAnomaly: (id: string) =>
-    client.patch<Anomaly>(`/admin/anomalies/${id}/resolve`).then((r) => r.data),
+  resolveAnomaly: (id: string, body: { resolution: AnomalyResolution; reason: string }) =>
+    client.patch<Anomaly>(`/admin/anomalies/${id}/resolve`, body).then((r) => r.data),
   invitations: () => client.get<Invitation[]>('/admin/invitations').then((r) => r.data),
   createInvitation: (body: { role: ActorRole; email?: string; note?: string; expiresInDays?: number }) =>
     client.post<{ invitation: Invitation; code: string }>('/admin/invitations', body).then((r) => r.data),

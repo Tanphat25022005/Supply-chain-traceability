@@ -1,8 +1,20 @@
-import { useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CheckCircle2 } from 'lucide-react'
-import { adminApi, Anomaly, AnomalySeverity, ANOMALY_TYPE_LABELS, SEVERITY_LABELS } from '../api/client'
+import {
+  adminApi,
+  Anomaly,
+  AnomalyResolution,
+  AnomalySeverity,
+  ANOMALY_TYPE_LABELS,
+  MIN_RESOLUTION_REASON,
+  RESOLUTION_LABELS,
+  SEVERITY_LABELS,
+} from '../api/client'
 import { apiErrorMessage } from '../lib/apiError'
+import Button from '../components/ui/Button'
+import Modal from '../components/ui/Modal'
+import { inputClass, labelClass } from '../components/ui/field'
 import PageHeader from '../components/ui/PageHeader'
 import Badge, { BadgeTone } from '../components/ui/Badge'
 import EmptyState from '../components/ui/EmptyState'
@@ -16,13 +28,99 @@ const SEVERITY_TONE: Record<AnomalySeverity, BadgeTone> = {
   LOW: 'info',
 }
 
+/**
+ * Closing an alert: what kind of resolution, and why — in writing. The server
+ * appends it to the lot's hash chain (it shows on /verify), so it can't be
+ * quietly rewritten later, and whoever recorded the flagged event can't close it.
+ */
+function ResolveDialog({ anomaly, onClose, onDone }: { anomaly: Anomaly | null; onClose: () => void; onDone: () => void }) {
+  const [resolution, setResolution] = useState<AnomalyResolution>('EXPLAINED')
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const length = reason.trim().length
+
+  const close = () => {
+    setReason('')
+    setError('')
+    onClose()
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!anomaly) return
+    setBusy(true)
+    setError('')
+    try {
+      await adminApi.resolveAnomaly(anomaly.id, { resolution, reason: reason.trim() })
+      setReason('')
+      onDone()
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Không đóng được cảnh báo này.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open={!!anomaly} title="Đóng cảnh báo" onClose={close} busy={busy}>
+      <form onSubmit={submit} className="space-y-4">
+        {anomaly && <p className="text-sm text-slate-600 dark:text-slate-300">{anomaly.message}</p>}
+        <div>
+          <label htmlFor="resolution" className={labelClass}>
+            Kết quả xử lý <span className="text-rose-500">*</span>
+          </label>
+          <select id="resolution" value={resolution} onChange={(e) => setResolution(e.target.value as AnomalyResolution)} className={inputClass}>
+            {(Object.keys(RESOLUTION_LABELS) as AnomalyResolution[]).map((r) => (
+              <option key={r} value={r}>
+                {RESOLUTION_LABELS[r]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="resolution-reason" className={labelClass}>
+            Lý do <span className="text-rose-500">*</span>
+          </label>
+          <textarea
+            id="resolution-reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={4}
+            maxLength={1000}
+            required
+            aria-describedby="resolution-reason-hint"
+            className={`${inputClass} resize-none`}
+          />
+          <p id="resolution-reason-hint" className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Tối thiểu {MIN_RESOLUTION_REASON} ký tự ({length}/{MIN_RESOLUTION_REASON}). Lý do được ghi vào chuỗi băm của lô và không sửa được về sau;
+            trang công khai chỉ hiện là cảnh báo đã được xử lý, không hiện lý do.
+          </p>
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-rose-600">
+            {error}
+          </p>
+        )}
+        <div className="flex gap-2 justify-end">
+          <Button type="button" variant="ghost" onClick={close} disabled={busy}>
+            Huỷ
+          </Button>
+          <Button type="submit" disabled={busy || length < MIN_RESOLUTION_REASON}>
+            {busy ? 'Đang ghi...' : 'Đóng cảnh báo'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export default function AnomalyMonitor() {
   const [items, setItems] = useState<Anomaly[]>([])
   const [total, setTotal] = useState(0)
   const [filter, setFilter] = useState<'all' | 'unresolved' | 'resolved'>('unresolved')
   const [loading, setLoading] = useState(true)
-  const [resolvingId, setResolvingId] = useState<string | null>(null)
-  const [actionError, setActionError] = useState('')
+  const [resolving, setResolving] = useState<Anomaly | null>(null)
 
   const load = () => {
     setLoading(true)
@@ -39,19 +137,6 @@ export default function AnomalyMonitor() {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter])
-
-  const handleResolve = async (id: string) => {
-    setResolvingId(id)
-    setActionError('')
-    try {
-      await adminApi.resolveAnomaly(id)
-      load()
-    } catch (err) {
-      setActionError(apiErrorMessage(err, 'Không thể đánh dấu cảnh báo này là đã xử lý.'))
-    } finally {
-      setResolvingId(null)
-    }
-  }
 
   return (
     <div className="page-shell">
@@ -74,12 +159,6 @@ export default function AnomalyMonitor() {
             </button>
           ))}
         </div>
-
-        {actionError && (
-          <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">
-            {actionError}
-          </p>
-        )}
 
         {loading && <SkeletonCardList rows={3} />}
         {!loading && items.length === 0 && (
@@ -105,15 +184,25 @@ export default function AnomalyMonitor() {
                       <span> · Đã xử lý lúc {new Date(a.resolvedAt).toLocaleString('vi-VN')}</span>
                     )}
                   </p>
+                  {a.resolved && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5">
+                      {a.resolution ? (
+                        <>
+                          <span className="font-medium">{RESOLUTION_LABELS[a.resolution]}:</span> {a.resolutionReason}
+                        </>
+                      ) : (
+                        <span className="italic text-slate-400">Đóng trước khi hệ thống bắt buộc ghi lý do.</span>
+                      )}
+                    </p>
+                  )}
                 </div>
                 {!a.resolved && (
                   <button
                     type="button"
-                    disabled={resolvingId === a.id}
-                    onClick={() => handleResolve(a.id)}
-                    className="text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-400 dark:hover:bg-emerald-500/20 disabled:opacity-60 px-3 py-1.5 rounded-lg flex-shrink-0 transition-colors font-medium"
+                    onClick={() => setResolving(a)}
+                    className="text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-400 dark:hover:bg-emerald-500/20 px-3 py-1.5 rounded-lg flex-shrink-0 transition-colors font-medium"
                   >
-                    {resolvingId === a.id ? 'Đang xử lý...' : 'Đánh dấu đã xử lý'}
+                    Đóng cảnh báo…
                   </button>
                 )}
               </div>
@@ -121,6 +210,14 @@ export default function AnomalyMonitor() {
           ))}
         </div>
       </main>
+      <ResolveDialog
+        anomaly={resolving}
+        onClose={() => setResolving(null)}
+        onDone={() => {
+          setResolving(null)
+          load()
+        }}
+      />
     </div>
   )
 }

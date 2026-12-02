@@ -26,6 +26,15 @@ const MESSAGES: Array<[RegExp, string]> = [
   [/^Cannot deactivate your own account$/, 'Bạn không thể tự khoá tài khoản của mình.'],
   [/^Cannot change your own role/, 'Bạn không thể tự đổi vai trò của mình — nhờ quản trị viên khác.'],
   [/^Anomaly has already been resolved$/, 'Cảnh báo này đã được xử lý.'],
+  [/^A resolution needs a reason of at least/, 'Cần ghi lý do đóng cảnh báo, tối thiểu 20 ký tự.'],
+  [/^You recorded the flagged event/, 'Bạn là người ghi sự kiện bị cảnh báo — phải để người khác đóng cảnh báo này.'],
+  [/^The lot has no record to attach the resolution to$/, 'Lô chưa có sự kiện nào để gắn lời giải trình.'],
+  // Buyer's receipt link
+  [/^Email delivery is not configured/, 'Máy chủ chưa cấu hình gửi email (SMTP) nên chưa gửi được link cho bên mua.'],
+  [/^A plain email address is required$/, 'Email bên mua không hợp lệ — chỉ nhập một địa chỉ dạng ten@tenmien.'],
+  [/^The buyer's link cannot be sent to a member of this workspace$/, 'Không được gửi link của bên mua tới email của thành viên trong không gian làm việc.'],
+  [/^Receipt link not found$/, 'Không tìm thấy link xác nhận.'],
+  [/^Receipt link is no longer open$/, 'Link này đã được dùng hoặc đã bị thu hồi.'],
   [/^Validation failed$/, 'Dữ liệu chưa hợp lệ — kiểm tra lại các trường bắt buộc.'],
   // Lot status & custody
   [/is in transit — the receiver must accept it first/, 'Lô đang trên đường bàn giao — bên nhận phải xác nhận trước.'],
