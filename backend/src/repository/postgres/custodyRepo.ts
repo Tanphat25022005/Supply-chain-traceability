@@ -116,15 +116,15 @@ export class PostgresCustodyRepo {
   }
 
   /** Pending transfers addressed to an actor (or every pending one in the tenant, for ADMIN). */
-  async incoming(tenantId: string, actorId: string, all: boolean): Promise<IncomingTransfer[]> {
+  async incoming(tenantId: string, actorId: string): Promise<IncomingTransfer[]> {
     const r = await this.db.query<Row>(
       `SELECT t.*, b.product_name, a.name AS from_name, a.organization AS from_organization
          FROM transfers t
          JOIN batches b ON b.id = t.batch_id
          JOIN actors a ON a.id = t.from_actor_id
-        WHERE t.tenant_id = $1 AND t.status = 'PENDING' AND ($3 OR t.to_actor_id = $2)
+        WHERE t.tenant_id = $1 AND t.status = 'PENDING' AND t.to_actor_id = $2
         ORDER BY t.created_at`,
-      [tenantId, actorId, all],
+      [tenantId, actorId],
     );
     return r.rows.map((x) => ({
       ...toTransfer(x),

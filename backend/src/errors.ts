@@ -6,7 +6,7 @@ export class UnauthorizedError extends Error {}
 /** One field that failed validation — `code` is stable so clients can word it themselves. */
 export interface FieldIssue {
   field: string;
-  code: 'required' | 'unknown_field' | 'not_a_number' | 'below_min' | 'above_max' | 'too_long' | 'not_a_date' | 'invalid_option' | 'not_a_boolean' | 'not_text';
+  code: 'required' | 'unknown_field' | 'not_a_number' | 'below_min' | 'above_max' | 'too_short' | 'too_long' | 'not_a_date' | 'invalid_option' | 'not_a_boolean' | 'not_text';
   message: string;
 }
 

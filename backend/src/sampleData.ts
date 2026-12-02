@@ -173,7 +173,12 @@ export async function seedSampleBatches(ctx: AppContext, demoTenantId: string, f
     importerName: 'Hamburg Coffee Imports GmbH',
   });
   const exporter = await as('exporter@demo.com');
-  const link = await sc.createReceiptLink(exporter, redried.id, 'Hamburg Coffee Imports GmbH', 30);
+  // The seed plays the buyer, so it takes the token directly instead of reading the email.
+  const link = await sc.issueReceiptInvitation(exporter, redried.id, {
+    importerName: 'Hamburg Coffee Imports GmbH',
+    email: 'receiving@hamburg-coffee.example',
+    days: 30,
+  });
   await sc.recordImportReceipt(redried.id, link.token, { receivedQuantity: 596, condition: 'GOOD', location: 'Cảng Hamburg, Đức' });
 
   // ── 2. Recall along the lineage ──

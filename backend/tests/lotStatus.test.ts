@@ -92,6 +92,20 @@ describe('two-way hand-over (§0.4)', () => {
     expect(kinds).toEqual(['OBSERVE', 'TRANSFER_OUT', 'TRANSFER_REJECT', 'TRANSFER_OUT', 'TRANSFER_CANCEL']);
   });
 
+  it('ADMIN can neither accept nor withdraw a hand-over on anyone else’s behalf', async () => {
+    const t = getDb();
+    const p = await people(t);
+    const lot = await p.svc.createBatch(p.farmer, coffeeCherry);
+    await p.svc.recordEvent(p.farmer, { batchId: lot.id, stage: 'HARVEST', location: 'x', data: { variety: 'ROBUSTA' }, assignNextTo: p.processor.id });
+    const [pending] = await p.svc.listIncomingTransfers(p.processor);
+
+    await expect(p.svc.respondTransfer(p.admin, pending.id, { accept: true, receivedQuantity: 1000 })).rejects.toThrow(ForbiddenError);
+    await expect(p.svc.cancelTransfer(p.admin, pending.id)).rejects.toThrow(ForbiddenError);
+    // Nor does it see other people's incoming hand-overs as its own to answer.
+    expect(await p.svc.listIncomingTransfers(p.admin)).toEqual([]);
+    expect((await p.svc.getBatch(p.admin, lot.id)).status).toBe('IN_TRANSIT');
+  });
+
   it('a hand-over goes only to someone who can do what comes next', async () => {
     const t = getDb();
     const p = await people(t);

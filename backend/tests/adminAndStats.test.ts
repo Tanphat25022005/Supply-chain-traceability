@@ -1,4 +1,5 @@
-import { ConflictError, ForbiddenError, NotFoundError } from '../src/errors';
+import { Actor } from '../src/domain/types';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../src/errors';
 import { asAttacker, createActor, createTenant, sampleBatch, step, TestDb, useTestDatabase } from './helpers/testDb';
 
 const getDb = useTestDatabase();
@@ -169,22 +170,91 @@ describe('AdminService', () => {
     await expect(admins.setActorRole(admin, outsider.id, 'ADMIN')).rejects.toThrow(NotFoundError);
   });
 
-  it('resolves an anomaly once; a second resolve is a conflict', async () => {
-    const t = getDb();
-    const { admin } = await world(t);
-    const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-    const [anomaly] = (await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10 })).items;
+  describe('closing an alert (migration 020)', () => {
+    const why = { resolution: 'EXPLAINED' as const, reason: 'Ghi trùng do mất sóng, đã đối chiếu phiếu cân gốc' };
 
-    await expect(t.ctx.adminService.resolveAnomaly(admin, anomaly.id)).resolves.toMatchObject({
-      resolved: true,
-      resolvedBy: admin.id,
+    /** A duplicate HARVEST recorded by `recorder` — a DUPLICATE_STAGE alert on it. */
+    async function duplicate(t: TestDb, recorder: Actor) {
+      const batch = await t.ctx.supplyChainService.createBatch(recorder, sampleBatch);
+      await t.ctx.supplyChainService.recordEvent(recorder, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
+      await t.ctx.supplyChainService.recordEvent(recorder, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
+      const [anomaly] = (await t.ctx.adminService.listAnomalies(recorder, { page: 1, pageSize: 10 })).items;
+      return { batch, anomaly };
+    }
+
+    it('takes a reason, writes it into the hash chain, and closes only once', async () => {
+      const t = getDb();
+      const { tenant, admin } = await world(t);
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { batch, anomaly } = await duplicate(t, admin);
+
+      const resolved = await t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why);
+      expect(resolved).toMatchObject({ resolved: true, resolvedBy: reviewer.id, resolution: 'EXPLAINED', resolutionReason: why.reason });
+      expect(resolved.resolveEventId).toBeDefined();
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why)).rejects.toThrow(ConflictError);
+
+      const trace = await t.ctx.traceService.trace(batch.id, 'forward', reviewer);
+      const last = trace.events[trace.events.length - 1];
+      expect(last).toMatchObject({ id: resolved.resolveEventId, kind: 'ANOMALY_RESOLVED', actorId: reviewer.id, stage: 'HARVEST' });
+      expect(last.data).toMatchObject({ anomalyId: anomaly.id, anomalyType: 'DUPLICATE_STAGE', resolution: 'EXPLAINED', reason: why.reason });
+      expect(trace.isValid).toBe(true);
+
+      const open = await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false });
+      expect(open.total).toBe(0);
+
+      // The consumer sees that there was an alert and that it was explained — not the reason itself.
+      const pub = await t.ctx.traceService.publicTrace(batch.id);
+      expect(pub).toMatchObject({ hasAnomalies: false, anomalySummary: { total: 1, open: 0, resolved: 1 } });
+      const step = pub.journey.find((s) => s.kind === 'ANOMALY_RESOLVED');
+      expect(step?.details).toEqual({ anomalyType: 'DUPLICATE_STAGE', resolution: 'EXPLAINED' });
     });
-    await expect(t.ctx.adminService.resolveAnomaly(admin, anomaly.id)).rejects.toThrow(ConflictError);
 
-    const open = await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false });
-    expect(open.total).toBe(0);
+    it('refuses a missing or too-short reason', async () => {
+      const t = getDb();
+      const { tenant, admin } = await world(t);
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { anomaly } = await duplicate(t, admin);
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, { resolution: 'FALSE_POSITIVE', reason: '' })).rejects.toThrow(ValidationError);
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, { resolution: 'FALSE_POSITIVE', reason: '   ok, fine   ' })).rejects.toThrow(
+        ValidationError,
+      );
+      expect((await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false })).total).toBe(1);
+    });
+
+    it('whoever recorded the flagged event cannot close the alert on it', async () => {
+      const t = getDb();
+      const { admin } = await world(t);
+      const { anomaly } = await duplicate(t, admin);
+      await expect(t.ctx.adminService.resolveAnomaly(admin, anomaly.id, why)).rejects.toThrow(ForbiddenError);
+    });
+
+    it('works on a recalled lot too — closing an alert is about the record, not the goods', async () => {
+      const t = getDb();
+      const { tenant, admin } = await world(t);
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { batch, anomaly } = await duplicate(t, admin);
+      await t.ctx.supplyChainService.recallBatch(admin, batch.id, 'test');
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why)).resolves.toMatchObject({ resolved: true });
+      // ...but the recalled lot still takes no ordinary event.
+      await expect(t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'PROCESSING', location: 'x' })).rejects.toThrow();
+    });
+
+    it('the database refuses a resolution without its ledger event, and any change once resolved', async () => {
+      const t = getDb();
+      const { tenant, admin } = await world(t);
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { anomaly } = await duplicate(t, admin);
+      const asApp = (sql: string, params: unknown[]) => t.db.withTenant(tenant.id, () => t.db.query(sql, params));
+
+      await expect(
+        asApp('UPDATE anomalies SET resolved = true, resolved_by = $2, resolved_at = now() WHERE id = $1', [anomaly.id, reviewer.id]),
+      ).rejects.toThrow(/ledger event|resolution/);
+      const resolved = await t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why);
+      await expect(asApp("UPDATE anomalies SET resolution_reason = 'rewritten afterwards, quietly' WHERE id = $1", [anomaly.id])).rejects.toThrow(
+        /already resolved/,
+      );
+      expect(resolved.resolutionReason).toBe(why.reason);
+    });
   });
 
   describe('integrity scan', () => {
@@ -224,7 +294,7 @@ describe('AdminService', () => {
       const { admin, edited } = await twoBatches(t);
       await asAttacker(t, "UPDATE trace_events SET location = 'forged' WHERE batch_id = $1", [edited.id]);
       const [first] = await t.ctx.adminService.scanForTamperedChains();
-      await t.ctx.adminService.resolveAnomaly(admin, first.id);
+      await t.ctx.adminService.resolveAnomaly(admin, first.id, { resolution: 'CORRECTED', reason: 'Đã khôi phục dữ liệu từ bản sao lưu' });
       expect(await t.ctx.adminService.scanForTamperedChains()).toHaveLength(1);
     });
 

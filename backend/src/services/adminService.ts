@@ -4,6 +4,7 @@ import {
   Actor,
   Anomaly,
   AnomalyListQuery,
+  AnomalyResolution,
   AuditLogEntry,
   Batch,
   NotificationItem,
@@ -11,8 +12,9 @@ import {
   PartnerSummary,
   TraceEvent,
 } from '../domain/types';
-import { ConflictError, ForbiddenError, NotFoundError } from '../errors';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../errors';
 import { verifyChain } from '../ledger/hashChain';
+import { LedgerWriter } from './ledgerWriter';
 import {
   IActorRepo,
   IAnomalyRepo,
@@ -31,6 +33,14 @@ export type ActorDirectoryEntry = Omit<Actor, 'passwordHash' | 'email'> & { emai
 // in the realtime "oversight" room using the same definition, not a copy.
 export const OVERSIGHT_ROLES: Actor['role'][] = ['ADMIN', 'INSPECTOR'];
 
+/** A closed alert must say why, in more than a word or two. */
+export const MIN_RESOLUTION_REASON = 20;
+
+export interface ResolveAnomalyDTO {
+  resolution: AnomalyResolution;
+  reason: string;
+}
+
 /** Batches verified per round-trip during an integrity scan — bounds memory regardless of tenant size. */
 const SCAN_PAGE_SIZE = 200;
 
@@ -44,12 +54,16 @@ export interface AdminRepos {
 }
 
 export class AdminService {
+  private readonly ledger: LedgerWriter;
+
   constructor(
     private readonly db: Database,
     private readonly repos: AdminRepos,
     /** Only needed to re-verify legacy v1 (HMAC) events. */
     private readonly legacyLedgerKey?: string,
-  ) {}
+  ) {
+    this.ledger = new LedgerWriter(repos.eventRepo);
+  }
 
   private redact(actor: Omit<Actor, 'passwordHash'>, requester: Actor): ActorDirectoryEntry {
     if (requester.role === 'ADMIN' || actor.id === requester.id) return actor;
@@ -108,15 +122,69 @@ export class AdminService {
     return this.db.withTenant(admin.tenantId, () => this.repos.anomalyRepo.findPageByTenant(admin.tenantId, query));
   }
 
-  async resolveAnomaly(admin: Actor, anomalyId: string): Promise<Anomaly> {
+  /**
+   * Closes an alert with a written reason. The resolution is first appended to
+   * the lot's ledger as an ANOMALY_RESOLVED event — hash-chained and anchored
+   * like any record — and only then is the alert marked resolved, pointing at
+   * that event, in the same transaction (migration 020). Whoever recorded the
+   * flagged event may not close the alert on it.
+   */
+  async resolveAnomaly(admin: Actor, anomalyId: string, dto: ResolveAnomalyDTO): Promise<Anomaly> {
+    const reason = dto.reason.trim();
+    if (reason.length < MIN_RESOLUTION_REASON) {
+      throw new ValidationError(`A resolution needs a reason of at least ${MIN_RESOLUTION_REASON} characters`, [
+        { field: 'reason', code: 'too_short', message: `reason must be at least ${MIN_RESOLUTION_REASON} characters` },
+      ]);
+    }
     return this.db.withTenant(admin.tenantId, async () => {
-      const resolved = await this.repos.anomalyRepo.resolve(anomalyId, admin.id);
-      if (!resolved) {
-        const existing = await this.repos.anomalyRepo.findById(anomalyId);
-        if (!existing || existing.tenantId !== admin.tenantId) throw new NotFoundError('Anomaly not found');
-        throw new ConflictError('Anomaly has already been resolved');
+      const found = await this.repos.anomalyRepo.findById(anomalyId);
+      if (!found || found.tenantId !== admin.tenantId) throw new NotFoundError('Anomaly not found');
+      // Lot first, then the alert — the same order as raising one, so the two never deadlock.
+      const batch = await this.repos.batchRepo.findByIdForUpdate(found.batchId);
+      if (!batch || batch.tenantId !== admin.tenantId) throw new NotFoundError('Anomaly not found');
+      const anomaly = await this.repos.anomalyRepo.findByIdForUpdate(anomalyId);
+      if (!anomaly) throw new NotFoundError('Anomaly not found');
+      if (anomaly.resolved) throw new ConflictError('Anomaly has already been resolved');
+
+      const events = await this.repos.eventRepo.findByBatchId(batch.id);
+      const flagged = anomaly.eventId ? events.find((e) => e.id === anomaly.eventId) : undefined;
+      // Until custody belongs to organizations, "who recorded it" is the person.
+      if (flagged && flagged.actorId === admin.id) {
+        throw new ForbiddenError('You recorded the flagged event — someone else must close this alert');
       }
-      await this.audit(admin, 'ANOMALY_RESOLVED', 'anomaly', anomalyId, { batchId: resolved.batchId });
+      const stage = flagged?.stage ?? events[events.length - 1]?.stage;
+      if (!stage) throw new ConflictError('The lot has no record to attach the resolution to');
+
+      const now = new Date();
+      const last = await this.repos.eventRepo.lastOccurredAt(batch.id);
+      const data: Record<string, unknown> = {
+        anomalyId: anomaly.id,
+        anomalyType: anomaly.type,
+        severity: anomaly.severity,
+        resolution: dto.resolution,
+        reason,
+      };
+      if (flagged) data.flaggedEventId = flagged.id;
+      const event = await this.ledger.append(batch, {
+        stage,
+        kind: 'ANOMALY_RESOLVED',
+        actor: admin,
+        location: admin.organization || '—',
+        data,
+        occurredAt: last && last > now ? last : now,
+      });
+      const resolved = await this.repos.anomalyRepo.resolve(anomaly.id, admin.id, {
+        resolution: dto.resolution,
+        reason,
+        eventId: event.id,
+        at: event.timestamp,
+      });
+      if (!resolved) throw new ConflictError('Anomaly has already been resolved');
+      await this.audit(admin, 'ANOMALY_RESOLVED', 'anomaly', anomalyId, {
+        batchId: resolved.batchId,
+        resolution: dto.resolution,
+        eventId: event.id,
+      });
       return resolved;
     });
   }

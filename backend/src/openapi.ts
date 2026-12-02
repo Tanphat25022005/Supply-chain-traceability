@@ -65,7 +65,7 @@ export const openApiSpec = {
           stage: { type: 'string' },
           kind: {
             type: 'string',
-            enum: ['OBSERVE', 'MERGE', 'SPLIT', 'TRANSFORM', 'REWORK', 'DOWNGRADE', 'TRANSFER_OUT', 'TRANSFER_ACCEPT', 'TRANSFER_REJECT', 'TRANSFER_CANCEL', 'HOLD', 'RELEASE', 'RECALL', 'DISPOSE'],
+            enum: ['OBSERVE', 'MERGE', 'SPLIT', 'TRANSFORM', 'REWORK', 'DOWNGRADE', 'TRANSFER_OUT', 'TRANSFER_ACCEPT', 'TRANSFER_REJECT', 'TRANSFER_CANCEL', 'HOLD', 'RELEASE', 'RECALL', 'DISPOSE', 'ANOMALY_RESOLVED'],
           },
           actorId: { type: 'string', format: 'uuid' },
           timestamp: { type: 'string', format: 'date-time', description: 'When it was recorded (server clock).' },
@@ -155,9 +155,31 @@ export const openApiSpec = {
     },
     '/trace/{batchId}/receipt-links': {
       post: {
-        summary: 'After EXPORT: a time-limited link for the foreign buyer to confirm receipt (EXPORTER)',
+        summary: "After EXPORT: the server emails the foreign buyer a single-use link to confirm receipt (EXPORTER). Body: importerName, email, days",
         security: [{ bearerAuth: [] }],
-        responses: { '201': { description: 'Token and expiry' } },
+        responses: {
+          '201': { description: 'The invitation, with the address masked — never the link or its token' },
+          '409': { description: 'Not exported yet, already confirmed, address of a workspace member, or no mail delivery configured' },
+        },
+      },
+      get: {
+        summary: "The lot's receipt links (masked addresses, status)",
+        security: [{ bearerAuth: [] }],
+        responses: { '200': { description: 'Invitations, newest first' } },
+      },
+    },
+    '/trace/{batchId}/receipt-links/{invitationId}/resend': {
+      post: {
+        summary: 'Revoke the open link and email a new one to the same buyer and address',
+        security: [{ bearerAuth: [] }],
+        responses: { '201': { description: 'The new invitation (masked)' } },
+      },
+    },
+    '/trace/{batchId}/receipt-links/{invitationId}': {
+      delete: {
+        summary: 'Revoke an open receipt link',
+        security: [{ bearerAuth: [] }],
+        responses: { '200': { description: 'The revoked invitation' } },
       },
     },
     '/trace/public/{batchId}/receipt': {

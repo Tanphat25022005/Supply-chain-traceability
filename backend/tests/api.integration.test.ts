@@ -527,11 +527,18 @@ describe('API route wiring', () => {
     expect(list.body.items.length).toBeGreaterThan(0);
 
     const anomalyId = list.body.items[0].id;
-    const resolve = await request(app)
+    // No reason → 422 (migration 020: a resolution must say why).
+    const noReason = await request(app)
       .patch(`/api/admin/anomalies/${anomalyId}/resolve`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(resolve.status).toBe(200);
-    expect(resolve.body.resolved).toBe(true);
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'EXPLAINED' });
+    expect(noReason.status).toBe(422);
+    // The admin recorded the duplicate itself, so it may not close the alert on it.
+    const own = await request(app)
+      .patch(`/api/admin/anomalies/${anomalyId}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'EXPLAINED', reason: 'Ghi trùng do mất sóng, đã đối chiếu phiếu cân' });
+    expect(own.status).toBe(403);
   });
 
   it('lists actors (any authenticated role) but only lets ADMIN change status', async () => {
