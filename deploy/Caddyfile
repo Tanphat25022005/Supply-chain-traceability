@@ -1,0 +1,7 @@
+# HTTPS in front of the frontend container (which proxies /api and /socket.io
+# to the backend). Caddy obtains and renews the Let's Encrypt certificate for
+# $DOMAIN automatically; WebSocket upgrades pass through unchanged.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy frontend:80
+}
