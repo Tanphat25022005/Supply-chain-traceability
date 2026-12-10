@@ -229,13 +229,14 @@ describe('reference data with sources and tenant overrides (§3)', () => {
 });
 
 describe('workflow templates (§4)', () => {
-  it('a required step cannot be skipped — not even by an admin; an optional one only raises a LOW alert', async () => {
+  it('a required step cannot be skipped — not even by a holder allowed to do a later one; an optional one only raises a LOW alert', async () => {
     const t = getDb();
     const p = await people(t);
     const lot = await p.svc.createBatch(p.farmer, coffeeCherry);
     await step(t, p.farmer, lot.id, 'HARVEST', { data: { variety: 'ROBUSTA' }, assignNextTo: p.processor });
-    await expect(p.svc.recordEvent(p.admin, { batchId: lot.id, stage: 'QUALITY_CHECK', location: 'x', data: { result: 'PASS', moisture: 12 } })).rejects.toThrow(
-      /Required stage PROCESSING must be recorded before QUALITY_CHECK/,
+    // The mill may store goods too, but not before it has processed them.
+    await expect(p.svc.recordEvent(p.processor, { batchId: lot.id, stage: 'WAREHOUSING', location: 'x', data: STAGE_DATA.WAREHOUSING })).rejects.toThrow(
+      /Required stage PROCESSING must be recorded before WAREHOUSING/,
     );
     // COLLECTION is optional: straight to the mill is allowed, noted LOW.
     await step(t, p.processor, lot.id, 'PROCESSING', { data: { method: 'DRY' }, assignNextTo: p.inspector });
@@ -259,7 +260,7 @@ describe('workflow templates (§4)', () => {
     await step(t, p.exporter, lot.id, 'EXPORT');
     expect(await p.svc.getBatch(p.admin, lot.id)).toMatchObject({ currentStage: 'EXPORT', assignedToActorId: p.exporter.id, status: 'ACTIVE' });
     // A stage from another workflow is refused, by the service and by the database.
-    await expect(p.svc.recordEvent(p.admin, { batchId: lot.id, stage: 'RETAIL', location: 'x', data: STAGE_DATA.RETAIL })).rejects.toThrow(
+    await expect(p.svc.recordEvent(p.exporter, { batchId: lot.id, stage: 'RETAIL', location: 'x', data: STAGE_DATA.RETAIL })).rejects.toThrow(
       /not part of this lot's workflow/,
     );
   });

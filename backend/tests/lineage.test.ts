@@ -273,8 +273,12 @@ describe('LineageService — rules', () => {
     await expect(t.ctx.lineageService.createTransformation(farmer, dto)).rejects.toThrow(/cannot perform MERGE/);
     const otherProcessor = await createActor(t, { id: processor.tenantId } as never, 'PROCESSOR');
     await expect(t.ctx.lineageService.createTransformation(otherProcessor, dto)).rejects.toThrow(/not been handed off/);
-    const outsider = await createActor(t, await createTenant(t), 'ADMIN');
+    const outsider = await createActor(t, await createTenant(t), 'PROCESSOR');
     await expect(t.ctx.lineageService.createTransformation(outsider, dto)).rejects.toThrow(/Batch not found/);
+    // ADMIN handles no goods: it merges, splits and processes nothing.
+    await expect(t.ctx.lineageService.createTransformation(await createActor(t, { id: processor.tenantId } as never, 'ADMIN'), dto)).rejects.toThrow(
+      /cannot perform MERGE/,
+    );
   });
 
   it('a downstream link stops matching if an upstream chain is truncated', async () => {

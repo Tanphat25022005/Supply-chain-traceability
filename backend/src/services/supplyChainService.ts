@@ -160,7 +160,7 @@ export class SupplyChainService {
       if (dto.plotId) {
         const plot = await this.repos.plotRepo.findById(dto.plotId);
         if (!plot || plot.tenantId !== actor.tenantId) throw new NotFoundError('Plot not found');
-        if (actor.role !== 'ADMIN' && plot.ownerActorId !== actor.id) throw new ForbiddenError('This plot is not yours');
+        if (plot.ownerActorId !== actor.id) throw new ForbiddenError('This plot is not yours');
       }
       const productType = await this.catalogCtx.resolveProductType(dto.productTypeId, dto.productType);
       const unit = await this.repos.catalogRepo.unitFor(productType, dto.unit);
@@ -172,7 +172,7 @@ export class SupplyChainService {
       const workflow = await this.catalogCtx.workflowForNewLot(productType, dto.workflowCode);
       const rules = await this.catalogCtx.rules(workflow.id);
       const first = rules.steps[0];
-      if (actor.role !== 'ADMIN' && !first.roles.includes(actor.role)) {
+      if (!first.roles.includes(actor.role)) {
         throw new ForbiddenError(`Role ${actor.role} cannot start a lot in workflow ${workflow.code}`);
       }
 
@@ -254,14 +254,15 @@ export class SupplyChainService {
    */
   async listPendingForActor(actor: Actor): Promise<Batch[]> {
     return this.db.withTenant(actor.tenantId, () =>
-      this.repos.batchRepo.findPendingFor(actor.tenantId, actor.id, actor.role, actor.role === 'ADMIN'),
+      // ADMIN holds no goods, so its queue is empty: it oversees through the dashboard and alerts.
+      this.repos.batchRepo.findPendingFor(actor.tenantId, actor.id, actor.role, false),
     );
   }
 
   /** Lots this actor can use as inputs to a merge/split/transform. */
   async listInCustody(actor: Actor): Promise<Batch[]> {
     return this.db.withTenant(actor.tenantId, () =>
-      this.repos.batchRepo.findInCustody(actor.tenantId, actor.id, actor.role === 'ADMIN'),
+      this.repos.batchRepo.findInCustody(actor.tenantId, actor.id, false),
     );
   }
 
@@ -1042,7 +1043,7 @@ export class SupplyChainService {
   }
 
   private assertMayIssueReceiptLinks(actor: Actor): void {
-    if (actor.role !== 'EXPORTER' && actor.role !== 'ADMIN') throw new ForbiddenError('Only the exporter can issue a receipt link');
+    if (actor.role !== 'EXPORTER') throw new ForbiddenError('Only the exporter can issue a receipt link');
   }
 
   private receiptInvitationView(i: ReceiptInvitation): ReceiptInvitationView {
@@ -1235,9 +1236,8 @@ export class SupplyChainService {
     }
   }
 
-  /** Throws unless `actor` is the batch's current custodian (or ADMIN, which overrides). */
+  /** Throws unless `actor` is the batch's current custodian. Nobody — ADMIN included — acts on goods in someone else's hands. */
   private assertCustody(actor: Actor, batch: Pick<Batch, 'assignedToActorId'>): void {
-    if (actor.role === 'ADMIN') return;
     if (batch.assignedToActorId && batch.assignedToActorId !== actor.id) {
       throw new ForbiddenError('This batch has not been handed off to you yet');
     }
@@ -1249,6 +1249,7 @@ export class SupplyChainService {
     if (!other || other.tenantId !== actor.tenantId) throw new NotFoundError('Assigned actor not found');
     if (!other.isActive) throw new ConflictError('Assigned actor account is inactive');
     if (other.role === 'IMPORTER') throw new ConflictError('IMPORTER cannot handle stage — use a receipt link');
+    if (other.role === 'ADMIN') throw new ConflictError('ADMIN does not take custody of goods');
     return other.id;
   }
 

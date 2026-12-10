@@ -9,20 +9,21 @@ describe('StatsService.report — Reports dashboard aggregates', () => {
     const farmer = await createActor(t, tenant, 'FARMER', { organization: 'HTX A' });
     const processor = await createActor(t, tenant, 'PROCESSOR', { organization: 'Nhà máy B' });
     const admin = await createActor(t, tenant, 'ADMIN');
+    const miller = await createActor(t, tenant, 'PROCESSOR', { organization: 'Nhà máy B' });
     const svc = t.ctx.supplyChainService;
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3600 * 1000);
 
     // 2 t green coffee + 500 kg green coffee + 10 bags of rice (50 kg each, catalog unit).
     const coffee = await svc.createBatch(farmer, { productName: 'C1', productType: 'Cà phê nhân xanh', origin: 'Cầu Đất', quantity: 2, unit: 'tấn' });
     const coffee2 = await svc.createBatch(farmer, { productName: 'C2', productType: 'Cà phê nhân xanh', origin: 'Bảo Lộc', quantity: 500, unit: 'kg' });
-    const rice = await svc.createBatch(admin, { productName: 'R', productType: 'Lúa gạo', origin: 'Sóc Trăng', quantity: 10, unit: 'bao' });
+    const rice = await svc.createBatch(farmer, { productName: 'R', productType: 'Lúa gạo', origin: 'Sóc Trăng', quantity: 10, unit: 'bao' });
     await step(t, farmer, coffee.id, 'HARVEST', { data: { variety: 'ROBUSTA' }, occurredAt: hoursAgo(30), assignNextTo: processor });
     await step(t, processor, coffee.id, 'PROCESSING', { data: { method: 'DRY' }, occurredAt: hoursAgo(20) });
-    await step(t, admin, rice.id, 'HARVEST', { data: { variety: 'ST25' } });
+    await step(t, farmer, rice.id, 'HARVEST', { data: { variety: 'ST25' }, assignNextTo: miller });
     await svc.recallBatch(admin, coffee2.id, 'test');
 
     // Noise in another tenant must not leak.
-    const outsider = await createActor(t, await createTenant(t), 'ADMIN');
+    const outsider = await createActor(t, await createTenant(t), 'FARMER');
     await svc.createBatch(outsider, { productName: 'X', productType: 'Cà phê nhân xanh', origin: 'x', quantity: 1, unit: 'kg' });
 
     const r = await t.ctx.statsService.report(tenant.id, {});

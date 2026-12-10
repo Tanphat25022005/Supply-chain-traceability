@@ -287,7 +287,6 @@ export async function seedSampleBatches(ctx: AppContext, demoTenantId: string, f
   });
 
   // Failed inspection, then destroyed with a record.
-  const admin = await as('admin@demo.com');
   const inspector = await as('inspector@demo.com');
   const pepper = await sc.createBatch(farmer, { productName: 'Hồ tiêu Phú Quốc', productType: 'Hồ tiêu', origin: 'Phú Quốc, Kiên Giang', quantity: 100, unit: 'kg' });
   await record('farmer@demo.com', pepper, 'HARVEST', 120, 'Phú Quốc, Kiên Giang', { variety: 'Tiêu Phú Quốc' }, 'processor@demo.com');
@@ -303,13 +302,16 @@ export async function seedSampleBatches(ctx: AppContext, demoTenantId: string, f
     occurredAt: ago(90),
   });
 
-  // Legacy workflow (no required steps) — anomalies detected from the record itself.
-  const orange = await sc.createBatch(admin, { productName: 'Cam sành', productType: 'Trái cây tươi', origin: 'Bắc Quang, Hà Giang', quantity: 350, unit: 'kg', workflowCode: 'GENERIC_RETAIL' });
-  await sc.recordEvent(admin, { batchId: orange.id, stage: 'HARVEST', location: 'Bắc Quang, Hà Giang', occurredAt: ago(30) });
+  // Workflow with no required steps — anomalies detected from the record itself.
+  const orange = await sc.createBatch(farmer, { productName: 'Cam sành', productType: 'Trái cây tươi', origin: 'Bắc Quang, Hà Giang', quantity: 350, unit: 'kg', workflowCode: 'GENERIC_RETAIL' });
+  await record('farmer@demo.com', orange, 'HARVEST', 30, 'Bắc Quang, Hà Giang', {}, 'processor@demo.com');
+  await accept(orange, 'processor@demo.com', 28);
   // Skips PROCESSING and the inspection → STAGE_SKIPPED (HIGH: inspection skipped).
-  await sc.recordEvent(admin, { batchId: orange.id, stage: 'PACKAGING', location: 'Xưởng chế biến An Giang', data: { packageType: 'CARTON', packageCount: 35 }, occurredAt: ago(20) });
-  const coconut = await sc.createBatch(admin, { productName: 'Dừa xiêm', productType: 'Trái cây tươi', origin: 'Bến Tre', quantity: 800, unit: 'kg', workflowCode: 'GENERIC_RETAIL' });
-  await sc.recordEvent(admin, { batchId: coconut.id, stage: 'HARVEST', location: 'Bến Tre', occurredAt: ago(30) });
-  // Recorded twice by mistake → DUPLICATE_STAGE.
-  await sc.recordEvent(admin, { batchId: coconut.id, stage: 'HARVEST', location: 'Bến Tre', occurredAt: ago(29) });
+  await record('processor@demo.com', orange, 'PACKAGING', 20, 'Xưởng chế biến An Giang', { packageType: 'CARTON', packageCount: 35 }, 'distributor@demo.com');
+  const coconut = await sc.createBatch(farmer, { productName: 'Dừa xiêm', productType: 'Trái cây tươi', origin: 'Bến Tre', quantity: 800, unit: 'kg', workflowCode: 'GENERIC_RETAIL' });
+  await record('farmer@demo.com', coconut, 'HARVEST', 30, 'Bến Tre', {}, 'processor@demo.com');
+  await accept(coconut, 'processor@demo.com', 29);
+  // The mill records the same step twice by mistake → DUPLICATE_STAGE.
+  await record('processor@demo.com', coconut, 'PROCESSING', 28, 'Xưởng chế biến An Giang', { method: 'CLEANING' });
+  await record('processor@demo.com', coconut, 'PROCESSING', 27, 'Xưởng chế biến An Giang', { method: 'CLEANING' });
 }

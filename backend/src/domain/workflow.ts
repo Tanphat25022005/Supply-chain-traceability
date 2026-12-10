@@ -54,8 +54,8 @@ export class WorkflowRules {
     return p !== undefined && p > 0 && p === this.lastPosition;
   }
 
+  /** ADMIN runs the workspace but records no step: only the role that does the work writes it. */
   canRecord(role: ActorRole, stage: SupplyChainStage): boolean {
-    if (role === 'ADMIN') return this.has(stage);
     return this.byStage.get(stage)?.roles.includes(role) ?? false;
   }
 

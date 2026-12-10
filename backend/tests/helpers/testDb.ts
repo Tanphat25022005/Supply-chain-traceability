@@ -196,6 +196,22 @@ export const STAGE_DATA: Record<string, Record<string, string | number | boolean
 /** Coffee lots follow COFFEE_EXPORT (required steps, collector/exporter roles). */
 export const coffeeCherry = { ...sampleBatch, productName: 'Cà phê quả tươi', productType: 'Cà phê quả tươi' };
 
+/**
+ * A fresh lot with its harvest recorded by `farmer` and handed to `receiver`
+ * (not yet accepted). ADMIN records no step, so this is the shortest real path
+ * to a lot with a ledger: two events, HARVEST and its TRANSFER_OUT.
+ */
+export async function harvestedLot(t: TestDb, farmer: Actor, receiver: Actor, opts: { location?: string; batch?: Partial<typeof sampleBatch> } = {}) {
+  const batch = await t.ctx.supplyChainService.createBatch(farmer, { ...sampleBatch, ...opts.batch });
+  const event = await t.ctx.supplyChainService.recordEvent(farmer, {
+    batchId: batch.id,
+    stage: 'HARVEST',
+    location: opts.location ?? 'x',
+    assignNextTo: receiver.id,
+  });
+  return { batch, event };
+}
+
 /** The receiver confirms the lot's pending hand-over (the full quantity unless given). */
 export async function acceptHandOver(t: TestDb, receiver: Actor, batchId: string, receivedQuantity?: number, occurredAt?: Date) {
   const pending = (await t.ctx.supplyChainService.listIncomingTransfers(receiver)).find((x) => x.batchId === batchId);

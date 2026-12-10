@@ -127,11 +127,10 @@ export function batchRoutes(
   router.post(
     '/',
     // A batch represents a physical good's origin — only the actor who
-    // actually harvested it (or an ADMIN, for corrections/imports) can bring
-    // one into existence. Without this, any role at the far end of the chain
+    // actually harvested it can bring one into existence (ADMIN handles no goods). Without this, any role at the far end of the chain
     // (e.g. a RETAILER) could fabricate a "batch" out of thin air with no
     // harvest behind it. (The workflow's first step decides precisely.)
-    requireRole('FARMER', 'ADMIN'),
+    requireRole('FARMER'),
     validateBody(createBatchSchema),
     asyncHandler(async (req, res) => {
       const dto = req.body as CreateBatchDTO;

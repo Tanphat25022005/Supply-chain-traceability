@@ -24,7 +24,6 @@ export async function resolveNextAssignee(
   if (!assignNextTo) {
     // A merged/split/transformed lot stays with whoever made it unless handed on.
     if (options.sameStageAllowed) return actor.id;
-    if (actor.role === 'ADMIN') return null;
     // Whoever can also do what comes next (the mill drying then milling) simply keeps it.
     if (rules.rolesForNext(fromPos, options.batch).has(actor.role)) return actor.id;
     throw new ConflictError('You must designate who handles the next stage before completing this one');
@@ -33,7 +32,7 @@ export async function resolveNextAssignee(
   const nextActor = await actorRepo.findById(assignNextTo);
   if (!nextActor || nextActor.tenantId !== actor.tenantId) throw new NotFoundError('Assigned actor not found');
   if (!nextActor.isActive) throw new ConflictError('Assigned actor account is inactive');
-  if (nextActor.role === 'ADMIN') return nextActor.id;
+  if (nextActor.role === 'ADMIN') throw new ConflictError('ADMIN does not take custody of goods');
 
   const candidates = rules.nextCandidates(fromPos, options.batch);
   const current = options.sameStageAllowed ? rules.steps.find((s) => s.position === fromPos) : undefined;
