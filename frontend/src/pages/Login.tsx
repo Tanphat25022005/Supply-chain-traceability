@@ -1,13 +1,28 @@
 import { useState, FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Link2 } from 'lucide-react'
+import { Link2, Sprout, ShoppingBasket, Factory, Warehouse, Microscope, Ship, Truck, Store, ShieldCheck, LucideIcon } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { STAGE_ICONS, STAGE_LABELS, SHOWCASE_STAGES } from '../api/client'
-
-const STAGE_ORDER = SHOWCASE_STAGES.map((s) => s.stage)
 import Button from '../components/ui/Button'
 import { inputClass, labelClass } from '../components/ui/field'
 import BackToHome from '../components/BackToHome'
+import { DEMO_MODE } from '../lib/demo'
+
+const STAGE_ORDER = SHOWCASE_STAGES.map((s) => s.stage)
+
+/** One-click demo logins — demo mode only (see lib/demo), so a real deployment never advertises walk-in accounts. */
+const DEMO_PASSWORD = 'demo1234'
+const DEMO_ACCOUNTS: { email: string; label: string; icon: LucideIcon }[] = [
+  { email: 'farmer@demo.com', label: 'Nông dân', icon: Sprout },
+  { email: 'collector@demo.com', label: 'Thương lái', icon: ShoppingBasket },
+  { email: 'processor@demo.com', label: 'Nhà chế biến', icon: Factory },
+  { email: 'warehouse@demo.com', label: 'Kho', icon: Warehouse },
+  { email: 'inspector@demo.com', label: 'Kiểm định viên', icon: Microscope },
+  { email: 'exporter@demo.com', label: 'Xuất khẩu', icon: Ship },
+  { email: 'distributor@demo.com', label: 'Phân phối', icon: Truck },
+  { email: 'retailer@demo.com', label: 'Bán lẻ', icon: Store },
+  { email: 'admin@demo.com', label: 'Quản trị viên', icon: ShieldCheck },
+]
 
 type ApiErr = { response?: { data?: { error?: string } } }
 
@@ -18,6 +33,14 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
+
+  const pickDemo = (demoEmail: string) => {
+    setEmail(demoEmail)
+    setPassword(DEMO_PASSWORD)
+    setShowPassword(true)
+    setError('')
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -53,16 +76,41 @@ export default function Login() {
           <p className="mt-3 text-brand-100 max-w-sm text-sm">
             Đăng nhập để ghi nhận, giám sát và tra cứu toàn bộ hành trình sản phẩm trong chuỗi cung ứng.
           </p>
-          <div className="mt-8 flex flex-wrap gap-2">
-            {STAGE_ORDER.map((s) => {
-              const StageIcon = STAGE_ICONS[s]
-              return (
-              <span key={s} className="inline-flex items-center gap-1.5 bg-white/10 backdrop-blur-sm text-xs font-medium px-3 py-1.5 rounded-full">
-                <StageIcon className="w-3.5 h-3.5" /> {STAGE_LABELS[s]}
-              </span>
-              )
-            })}
-          </div>
+          {DEMO_MODE ? (
+            <div className="mt-8">
+              <p className="text-xs font-medium uppercase tracking-wide text-brand-100 mb-3">Đăng nhập nhanh theo vai trò</p>
+              <div className="grid grid-cols-3 gap-2 max-w-md">
+                {DEMO_ACCOUNTS.map(({ email: demoEmail, label, icon: Icon }) => {
+                  const active = email === demoEmail
+                  return (
+                    <button
+                      key={demoEmail}
+                      type="button"
+                      onClick={() => pickDemo(demoEmail)}
+                      aria-pressed={active}
+                      className={`flex flex-col items-center gap-1.5 rounded-xl px-2 py-3 text-xs font-medium backdrop-blur-sm transition ${
+                        active ? 'bg-white text-brand-700 shadow-lg' : 'bg-white/10 hover:bg-white/20'
+                      }`}
+                    >
+                      <Icon className="w-5 h-5" />
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="mt-8 flex flex-wrap gap-2">
+              {STAGE_ORDER.map((s) => {
+                const StageIcon = STAGE_ICONS[s]
+                return (
+                  <span key={s} className="inline-flex items-center gap-1.5 bg-white/10 backdrop-blur-sm text-xs font-medium px-3 py-1.5 rounded-full">
+                    <StageIcon className="w-3.5 h-3.5" /> {STAGE_LABELS[s]}
+                  </span>
+                )
+              })}
+            </div>
+          )}
         </div>
 
         <p className="relative text-xs text-brand-200">© {new Date().getFullYear()} TraceChain</p>
@@ -98,9 +146,12 @@ export default function Login() {
             <div>
               <label className={labelClass}>Mật khẩu</label>
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  setShowPassword(false)
+                }}
                 required
                 placeholder="••••••••"
                 className={inputClass}
@@ -123,22 +174,6 @@ export default function Login() {
             <Link to="/register" className="text-brand-600 dark:text-brand-400 hover:underline font-medium">Đăng ký</Link>
           </p>
 
-          {/* Demo credentials hint — dev server only. A production build (import.meta.env.DEV
-              is statically false then) never ships this, so a real deployment can't advertise
-              a walk-in admin login unless SEED_DEMO_DATA was also explicitly opted into on the backend. */}
-          {import.meta.env.DEV && (
-            <div className="mt-6 p-3.5 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">Tài khoản demo (mật khẩu: demo1234)</p>
-              <div className="grid grid-cols-2 gap-1 text-xs text-slate-400 dark:text-slate-500 font-mono">
-                <span>farmer@demo.com</span>
-                <span>processor@demo.com</span>
-                <span>inspector@demo.com</span>
-                <span>distributor@demo.com</span>
-                <span>retailer@demo.com</span>
-                <span>admin@demo.com</span>
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

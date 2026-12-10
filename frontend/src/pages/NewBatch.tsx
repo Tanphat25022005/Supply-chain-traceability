@@ -7,6 +7,7 @@ import { actorsApi, Actor, batchApi, Batch, eventApi, Plot, plotsApi } from '../
 import { toEventData, toLocalInput } from '../domain/catalog'
 import { apiErrorMessage } from '../lib/apiError'
 import StageFieldsInput, { StageValues } from '../components/StageFieldsInput'
+import DemoFillButton from '../components/DemoFillButton'
 import HandoffSelect from '../components/HandoffSelect'
 import OccurredAtInput, { isLate, occurredAtToIso } from '../components/OccurredAtInput'
 import WorkflowSteps from '../components/WorkflowSteps'
@@ -296,6 +297,9 @@ export default function NewBatch() {
             <div className={cardClass({ padding: 'lg', className: 'space-y-4' })}>
               <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
                 <Sprout className="w-4 h-4 text-emerald-500" /> {catalog.stageLabel(firstStage)}
+                <span className="ml-auto">
+                  {productType && <DemoFillButton stage={firstStage} fields={fields} onFill={(v) => setHarvest(v)} />}
+                </span>
               </h2>
               {!productType ? (
                 <p className="text-sm text-slate-400">Chọn loại hàng để hiện các trường thông tin.</p>

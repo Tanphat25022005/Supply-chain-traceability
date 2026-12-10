@@ -8,6 +8,7 @@ import { toEventData, toLocalInput } from '../domain/catalog'
 import { apiErrorMessage } from '../lib/apiError'
 import { recallLocation, rememberLocation } from '../lib/lastLocation'
 import StageFieldsInput, { StageValues } from '../components/StageFieldsInput'
+import DemoFillButton from '../components/DemoFillButton'
 import HandoffSelect from '../components/HandoffSelect'
 import OccurredAtInput, { isLate, occurredAtToIso } from '../components/OccurredAtInput'
 import Button from '../components/ui/Button'
@@ -403,6 +404,18 @@ export default function TransformLots() {
                   <input id="location" value={location} onChange={(e) => setLocation(e.target.value)} required maxLength={200} className={inputClass} placeholder="VD: Nhà máy Bảo Lộc" />
                 </div>
               </div>
+              {stage && (
+                <div className="flex justify-end -mb-2">
+                  <DemoFillButton
+                    stage={stage}
+                    fields={fields}
+                    onFill={(v, loc) => {
+                      setValues(v)
+                      setLocation(loc)
+                    }}
+                  />
+                </div>
+              )}
               {stage && <StageFieldsInput fields={fields} values={values} onChange={setValues} />}
               <OccurredAtInput value={occurredAt} onChange={setOccurredAt} lateReason={lateReason} onLateReasonChange={setLateReason} maxBackdateDays={settings.maxBackdateDays} />
               {stage && (

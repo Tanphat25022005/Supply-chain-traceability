@@ -8,6 +8,7 @@ import { canActOn, nextStepLabel, toEventData, toLocalInput } from '../domain/ca
 import { apiErrorMessage } from '../lib/apiError'
 import { rememberLocation, recallLocation } from '../lib/lastLocation'
 import StageFieldsInput, { StageValues } from '../components/StageFieldsInput'
+import DemoFillButton from '../components/DemoFillButton'
 import HandoffSelect from '../components/HandoffSelect'
 import OccurredAtInput, { isLate, occurredAtToIso } from '../components/OccurredAtInput'
 import WorkflowSteps from '../components/WorkflowSteps'
@@ -259,6 +260,14 @@ export default function RecordEvent() {
                     <p className="font-semibold text-slate-900 dark:text-slate-50">{catalog.stageLabel(stage)}</p>
                   )}
                 </div>
+                <DemoFillButton
+                  stage={stage}
+                  fields={fields}
+                  onFill={(v, loc) => {
+                    setValues(v)
+                    setLocation(loc)
+                  }}
+                />
               </div>
               {skipped.length > 0 && (
                 <p className="text-xs text-rose-600 dark:text-rose-400 -mt-2">
