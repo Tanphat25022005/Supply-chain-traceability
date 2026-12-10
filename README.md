@@ -116,3 +116,28 @@ npm run dev           # Khởi động trên :5173 (proxy đến :3000)
 - [Kế hoạch 2 người](docs/KEHOACH_2NGUOI.md)
 - [Đặc tả màn hình](docs/MANHINH_THEO_VAITRO.md)
 - [Tính năng nâng cao](docs/TINHNANG_NANGCAO.md)
+
+## Nhóm thực hiện và phân công
+
+Dự án do nhóm 2 người thực hiện. Phân công dưới đây theo đúng lịch sử commit:
+
+| Giai đoạn | Nội dung | Người làm |
+|---|---|---|
+| Bản nền đầu tiên (06–07/2026) | Khung backend Node.js + TypeScript, hash-chain ledger ký HMAC, xác thực JWT và xoay vòng refresh token, multi-tenant, audit log, giao diện React, test và CI | Nguyễn Tấn Phát ([@Tanphat25022005](https://github.com/Tanphat25022005)) |
+| Giai đoạn 0 (10/2026) | Làm lại tầng dữ liệu trên PostgreSQL cho sản phẩm thực tế (row-level security theo tenant, migration có đánh số), đăng ký bằng mã mời, làm lại luồng làm việc theo vai trò, xuất báo cáo Word/Excel | [@DThanhgoo](https://github.com/DThanhgoo) |
+| Giai đoạn 1 (10/2026) | Hash v3 tiết lộ chọn lọc, cây Merkle, phả hệ lô (gộp / tách / chế biến), vùng trồng PostGIS, hợp đồng `TraceAnchor` và worker neo Merkle root lên blockchain, bộ xác minh chạy trên trình duyệt, API báo cáo | [@DThanhgoo](https://github.com/DThanhgoo) |
+| Giai đoạn 1.5 (11–12/2026) | Danh mục sản phẩm, quy trình theo dữ liệu, bàn giao hai chiều, trạng thái lô, hash v4, xác nhận nhập khẩu, đóng cảnh báo có lý do, phân quyền quản trị viên, chế độ demo, cấu hình triển khai VM | Nguyễn Tấn Phát ([@Tanphat25022005](https://github.com/Tanphat25022005)) |
+
+Tài khoản `Tanphat123214123123` trong lịch sử commit là tên cũ của `Tanphat25022005`, cùng một người.
+
+## Ghi chú về lịch sử commit
+
+Tôi (Nguyễn Tấn Phát) ghi rõ điều này để người xem repo không hiểu nhầm về tiến độ làm việc:
+
+- **81 commit của tôi ghi ngày từ 24/06 đến 12/07/2026**, giây luôn bằng `00` (ví dụ `10:30:00`), **không phản ánh thời điểm viết code thực tế**. Tôi đã tách code thành nhiều commit nhỏ và gán ngày giờ lùi, để lịch sử trông như làm đều mỗi ngày.
+  - Các commit ghi ngày 24/06–28/06 thực tế được đẩy lên cùng lúc, tối 28/06/2026, qua [PR #1](https://github.com/Tanphat25022005/Supply-chain-traceability/pull/1) đến [PR #6](https://github.com/Tanphat25022005/Supply-chain-traceability/pull/6) trong khoảng 5 phút.
+  - Commit `update project` (28/06/2026 lúc 23:24) có thời gian thật.
+  - Chuỗi commit ghi ngày 29/06–03/07 lặp lại các việc đã có trong chuỗi 24/06–28/06 (migration SQL, hash-chain ledger, repository interfaces…), nên không nên đọc thành hai lần làm khác nhau.
+- **Từ giai đoạn 0 (07/10/2026) trở đi**, ngày giờ commit của cả hai thành viên là thời điểm thật.
+
+Gán ngày lùi như vậy là sai. Tôi giữ nguyên lịch sử thay vì viết lại để không che giấu thêm, và từ nay chỉ commit đúng thời điểm làm việc.
