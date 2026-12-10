@@ -1,5 +1,5 @@
 import { Database, isUuid } from '../../db/database';
-import { Anomaly, AnomalyListQuery, AnomalySeverity, AnomalyType, PaginatedResult } from '../../domain/types';
+import { Anomaly, AnomalyListQuery, AnomalyResolution, AnomalySeverity, AnomalyType, PaginatedResult } from '../../domain/types';
 import { IAnomalyRepo } from '../interfaces';
 import { involvesActor, WithTotal } from './sql';
 
@@ -14,10 +14,14 @@ interface AnomalyRow {
   resolved: boolean;
   resolved_by: string | null;
   resolved_at: Date | null;
+  resolution: AnomalyResolution | null;
+  resolution_reason: string | null;
+  resolve_event_id: string | null;
   tenant_id: string;
 }
 
-const COLUMNS = 'a.id, a.batch_id, a.event_id, a.type, a.severity, a.message, a.detected_at, a.resolved, a.resolved_by, a.resolved_at, a.tenant_id';
+const COLUMNS = 'a.id, a.batch_id, a.event_id, a.type, a.severity, a.message, a.detected_at, a.resolved, a.resolved_by, a.resolved_at, ' +
+  'a.resolution, a.resolution_reason, a.resolve_event_id, a.tenant_id';
 
 function toAnomaly(row: AnomalyRow): Anomaly {
   return {
@@ -32,6 +36,9 @@ function toAnomaly(row: AnomalyRow): Anomaly {
     resolved: row.resolved,
     resolvedBy: row.resolved_by ?? undefined,
     resolvedAt: row.resolved_at ?? undefined,
+    resolution: row.resolution ?? undefined,
+    resolutionReason: row.resolution_reason ?? undefined,
+    resolveEventId: row.resolve_event_id ?? undefined,
   };
 }
 
@@ -111,13 +118,25 @@ export class PostgresAnomalyRepo implements IAnomalyRepo {
     return { items: result.rows.map(toAnomaly), total, page, pageSize };
   }
 
-  async resolve(id: string, resolvedBy: string): Promise<Anomaly | null> {
+  async findByIdForUpdate(id: string): Promise<Anomaly | null> {
+    if (!isUuid(id)) return null;
+    const result = await this.db.query<AnomalyRow>(`SELECT ${COLUMNS} FROM anomalies a WHERE a.id = $1 FOR UPDATE`, [id]);
+    return result.rows[0] ? toAnomaly(result.rows[0]) : null;
+  }
+
+  async resolve(
+    id: string,
+    resolvedBy: string,
+    how: { resolution: AnomalyResolution; reason: string; eventId: string; at: Date },
+  ): Promise<Anomaly | null> {
     if (!isUuid(id)) return null;
     const result = await this.db.query<AnomalyRow>(
-      `UPDATE anomalies AS a SET resolved = true, resolved_by = $2, resolved_at = now()
+      `UPDATE anomalies AS a
+          SET resolved = true, resolved_by = $2, resolved_at = $6,
+              resolution = $3, resolution_reason = $4, resolve_event_id = $5
         WHERE a.id = $1 AND NOT a.resolved
         RETURNING ${COLUMNS}`,
-      [id, resolvedBy],
+      [id, resolvedBy, how.resolution, how.reason, how.eventId, how.at],
     );
     return result.rows[0] ? toAnomaly(result.rows[0]) : null;
   }

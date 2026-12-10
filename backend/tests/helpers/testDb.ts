@@ -6,6 +6,7 @@ import { APP_DB_ROLE } from '../../src/db/roles';
 import { Actor, ActorRole, Tenant } from '../../src/domain/types';
 import { PostgresActorRepo } from '../../src/repository/postgres/actorRepo';
 import { PostgresTenantRepo } from '../../src/repository/postgres/tenantRepo';
+import { MemoryMailer } from '../../src/services/mailer';
 import { APP_ROLE_TEST_PASSWORD, withDatabase, workerDatabaseName } from '../setup/pgUrls';
 
 export const TEST_JWT_SECRET = 'test-jwt-secret';
@@ -17,10 +18,24 @@ export interface TestDb {
   /** Superuser pool for test setup and for simulating attacks that bypass the app (tampering). */
   ownerPool: Pool;
   ctx: AppContext;
+  /** Every email the services sent (buyers' receipt links). Emptied before each test. */
+  mailer: MemoryMailer;
+}
+
+export const TEST_PUBLIC_ORIGIN = 'https://trace.test';
+
+/** The receipt token inside the last email sent to `to` — what the buyer would click. */
+export function receiptTokenFromMail(t: TestDb, to: string): string {
+  const mail = [...t.mailer.outbox].reverse().find((m) => m.to === to);
+  if (!mail) throw new Error(`no email was sent to ${to}`);
+  const match = /[?&]token=([^\s&]+)/.exec(mail.text);
+  if (!match) throw new Error('the email carries no receipt link');
+  return decodeURIComponent(match[1]);
 }
 
 /** Tenant data, wiped before every test. */
 const TENANT_TABLES = [
+  'receipt_invitations',
   'anchor_leaves',
   'anchors',
   'batch_holds',
@@ -58,15 +73,19 @@ export function useTestDatabase(options: { legacyKey?: string } = {}): () => Tes
       max: 10,
     });
     const db = new Database(appPool);
+    const mailer = new MemoryMailer();
     const ctx = createContext(db, {
       jwtSecret: TEST_JWT_SECRET,
       legacyLedgerKey: options.legacyKey ?? TEST_LEGACY_KEY,
       auth: { bcryptCost: 4, accessTokenTtlSeconds: 3600 },
+      mailer,
+      publicOrigin: TEST_PUBLIC_ORIGIN,
     });
-    current = { db, ownerPool, ctx };
+    current = { db, ownerPool, ctx, mailer };
   });
 
   beforeEach(async () => {
+    current!.mailer.outbox.length = 0;
     // replica mode skips (non-ALWAYS) triggers — the append-only guards and
     // the foreign-key checks — so the per-test reset can delete in any order.
     // (TRUNCATE ... CASCADE would also wipe the platform catalog, which
@@ -176,6 +195,22 @@ export const STAGE_DATA: Record<string, Record<string, string | number | boolean
 
 /** Coffee lots follow COFFEE_EXPORT (required steps, collector/exporter roles). */
 export const coffeeCherry = { ...sampleBatch, productName: 'Cà phê quả tươi', productType: 'Cà phê quả tươi' };
+
+/**
+ * A fresh lot with its harvest recorded by `farmer` and handed to `receiver`
+ * (not yet accepted). ADMIN records no step, so this is the shortest real path
+ * to a lot with a ledger: two events, HARVEST and its TRANSFER_OUT.
+ */
+export async function harvestedLot(t: TestDb, farmer: Actor, receiver: Actor, opts: { location?: string; batch?: Partial<typeof sampleBatch> } = {}) {
+  const batch = await t.ctx.supplyChainService.createBatch(farmer, { ...sampleBatch, ...opts.batch });
+  const event = await t.ctx.supplyChainService.recordEvent(farmer, {
+    batchId: batch.id,
+    stage: 'HARVEST',
+    location: opts.location ?? 'x',
+    assignNextTo: receiver.id,
+  });
+  return { batch, event };
+}
 
 /** The receiver confirms the lot's pending hand-over (the full quantity unless given). */
 export async function acceptHandOver(t: TestDb, receiver: Actor, batchId: string, receivedQuantity?: number, occurredAt?: Date) {

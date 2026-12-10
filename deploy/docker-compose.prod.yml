@@ -1,0 +1,103 @@
+# Production stack for a single VM (docs/DEPLOY.md):
+#   PostgreSQL + PostGIS · one-shot migrations · backend (API + anchoring worker)
+#   · frontend (nginx, proxies /api and /socket.io) · Caddy (HTTPS, Let's Encrypt).
+# Anchoring targets a PUBLIC testnet (Base Sepolia) — no local anvil here.
+#
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+#
+# Every secret comes from deploy/.env (never committed — see deploy/.env.example).
+name: tracechain
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    environment:
+      POSTGRES_DB: tracechain
+      POSTGRES_USER: tracechain
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # No published port: only the containers on this network reach the database.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tracechain -d tracechain"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Applies pending migrations as the schema owner, then gives the
+  # least-privilege runtime role `tracechain_app` its login password.
+  migrate:
+    build:
+      context: ../backend
+    command: ["node", "dist/db/migrate.js"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://tracechain:${POSTGRES_PASSWORD}@postgres:5432/tracechain
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in deploy/.env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: ../backend
+    environment:
+      PORT: 3000
+      NODE_ENV: production
+      PUBLIC_ORIGIN: https://${DOMAIN:?set DOMAIN in deploy/.env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
+      # The API runs as tracechain_app (RLS, no DDL, append-only ledger).
+      DATABASE_URL: postgres://tracechain_app:${APP_DB_PASSWORD}@postgres:5432/tracechain
+      # Hosted demo: seed the demo tenant and accounts (README). Unset for a real deployment.
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      ANCHOR_RPC_URL: ${ANCHOR_RPC_URL:-https://sepolia.base.org}
+      ANCHOR_CHAIN_ID: ${ANCHOR_CHAIN_ID:-84532}
+      ANCHOR_CONTRACT: ${ANCHOR_CONTRACT:?set ANCHOR_CONTRACT in deploy/.env}
+      ANCHOR_PRIVATE_KEY: ${ANCHOR_PRIVATE_KEY:?set ANCHOR_PRIVATE_KEY in deploy/.env}
+      ANCHOR_INTERVAL_MS: ${ANCHOR_INTERVAL_MS:-60000}
+      ANCHOR_CONFIRMATIONS: ${ANCHOR_CONFIRMATIONS:-2}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+      # Baked into the bundle: the browser verifier reads the contract itself,
+      # never through the TraceChain API.
+      args:
+        VITE_ANCHOR_CHAIN_ID: ${ANCHOR_CHAIN_ID:-84532}
+        VITE_ANCHOR_CONTRACT: ${ANCHOR_CONTRACT}
+        VITE_ANCHOR_RPC_URLS: ${VITE_ANCHOR_RPC_URLS:-https://sepolia.base.org}
+        VITE_ANCHOR_EXPLORER_URL: ${VITE_ANCHOR_EXPLORER_URL:-https://sepolia.basescan.org}
+        VITE_DEMO_LOGIN: ${VITE_DEMO_LOGIN:-}
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

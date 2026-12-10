@@ -1,5 +1,18 @@
-import { ArrowRightLeft, Ban, Clock, MapPin, PauseCircle, PlayCircle, Trash2, UserRound } from 'lucide-react'
-import { Actor, CUSTODY_EVENT_LABELS, CustodyEventKind, isStageEvent, stageIcon, TRANSFORMATION_LABELS, TransformationKind, TraceEvent } from '../api/client'
+import { ArrowRightLeft, Ban, Clock, MapPin, PauseCircle, PlayCircle, ShieldCheck, Trash2, UserRound } from 'lucide-react'
+import {
+  Actor,
+  ANOMALY_TYPE_LABELS,
+  AnomalyResolution,
+  AnomalyType,
+  CUSTODY_EVENT_LABELS,
+  CustodyEventKind,
+  isStageEvent,
+  RESOLUTION_LABELS,
+  stageIcon,
+  TRANSFORMATION_LABELS,
+  TransformationKind,
+  TraceEvent,
+} from '../api/client'
 import { Catalog, describeEventData, formatDateTime } from '../domain/catalog'
 import { cardClass } from './ui/Card'
 import EmptyState from './ui/EmptyState'
@@ -27,6 +40,7 @@ const CUSTODY_ICONS: Record<CustodyEventKind, typeof Clock> = {
   RELEASE: PlayCircle,
   RECALL: Ban,
   DISPOSE: Trash2,
+  ANOMALY_RESOLVED: ShieldCheck,
 }
 
 /** More than a few minutes between happening and recording is worth showing. */
@@ -73,7 +87,16 @@ export default function Timeline({ events, actorsById, catalog, categoryCode }: 
               const Icon = CUSTODY_ICONS[kind] ?? ArrowRightLeft
               const toActor = typeof event.data?.toActorId === 'string' ? actorsById?.get(event.data.toActorId) : undefined
               const danger = kind === 'RECALL' || kind === 'DISPOSE' || kind === 'TRANSFER_REJECT'
-              const facts = describeEventData([], event.data ?? {}, { hide: ['toActorId', 'transferId', 'sourceLotId', 'unit'] })
+              const resolvedAlert =
+                kind === 'ANOMALY_RESOLVED'
+                  ? `${ANOMALY_TYPE_LABELS[event.data?.anomalyType as AnomalyType] ?? 'Cảnh báo'} — ${RESOLUTION_LABELS[event.data?.resolution as AnomalyResolution] ?? ''}`
+                  : undefined
+              const facts =
+                kind === 'ANOMALY_RESOLVED'
+                  ? typeof event.data?.reason === 'string'
+                    ? [{ label: 'Lý do', value: event.data.reason }]
+                    : []
+                  : describeEventData([], event.data ?? {}, { hide: ['toActorId', 'transferId', 'sourceLotId', 'unit'] })
               return (
                 <li key={event.id} className="relative pl-10 list-none">
                   <div
@@ -88,6 +111,7 @@ export default function Timeline({ events, actorsById, catalog, categoryCode }: 
                   <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
                     <p className="text-slate-700 dark:text-slate-200">
                       <span className="font-semibold">{CUSTODY_EVENT_LABELS[kind] ?? kind}</span>
+                      {resolvedAlert && <span>: {resolvedAlert}</span>}
                       {toActor && <span> → {toActor.organization} · {toActor.name}</span>}
                       {who && <span className="text-slate-400 dark:text-slate-500"> · bởi {who.organization}</span>}
                     </p>

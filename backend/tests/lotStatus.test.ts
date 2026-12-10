@@ -92,6 +92,20 @@ describe('two-way hand-over (§0.4)', () => {
     expect(kinds).toEqual(['OBSERVE', 'TRANSFER_OUT', 'TRANSFER_REJECT', 'TRANSFER_OUT', 'TRANSFER_CANCEL']);
   });
 
+  it('ADMIN can neither accept nor withdraw a hand-over on anyone else’s behalf', async () => {
+    const t = getDb();
+    const p = await people(t);
+    const lot = await p.svc.createBatch(p.farmer, coffeeCherry);
+    await p.svc.recordEvent(p.farmer, { batchId: lot.id, stage: 'HARVEST', location: 'x', data: { variety: 'ROBUSTA' }, assignNextTo: p.processor.id });
+    const [pending] = await p.svc.listIncomingTransfers(p.processor);
+
+    await expect(p.svc.respondTransfer(p.admin, pending.id, { accept: true, receivedQuantity: 1000 })).rejects.toThrow(ForbiddenError);
+    await expect(p.svc.cancelTransfer(p.admin, pending.id)).rejects.toThrow(ForbiddenError);
+    // Nor does it see other people's incoming hand-overs as its own to answer.
+    expect(await p.svc.listIncomingTransfers(p.admin)).toEqual([]);
+    expect((await p.svc.getBatch(p.admin, lot.id)).status).toBe('IN_TRANSIT');
+  });
+
   it('a hand-over goes only to someone who can do what comes next', async () => {
     const t = getDb();
     const p = await people(t);
@@ -257,7 +271,7 @@ describe('failed inspection (§0.3)', () => {
 
     // Rework: back to a step before inspection — the new lot must pass inspection again.
     await expect(
-      p.lineage.createTransformation(p.admin, {
+      p.lineage.createTransformation(p.processor, {
         kind: 'REWORK',
         stage: 'QUALITY_CHECK',
         location: 'x',
@@ -265,7 +279,7 @@ describe('failed inspection (§0.3)', () => {
         inputs: [{ lotId: green.id, quantity: 200 }],
         outputs: [{ productName: 'Sấy lại', productType: 'Cà phê nhân xanh', quantity: 196, unit: 'kg' }],
       }),
-    ).rejects.toThrow(/Rework happens at a step before/);
+    ).rejects.toThrow(/not permitted to record stage QUALITY_CHECK/); // the mill does not inspect its own rework
     const reworked = (
       await p.lineage.createTransformation(p.processor, {
         kind: 'REWORK',
@@ -274,17 +288,17 @@ describe('failed inspection (§0.3)', () => {
         data: { method: 'REDRY', moisture: 12.2 },
         inputs: [{ lotId: green.id, quantity: 200 }],
         outputs: [{ productName: 'Sấy lại', productType: 'Cà phê nhân xanh', quantity: 196, unit: 'kg' }],
-        assignNextTo: p.inspector.id,
+        assignNextTo: p.exporter.id,
       })
     );
     expect(reworked.anomalies).toHaveLength(0); // 0.98 within the 0.85–1.0 rework range
     const again = reworked.outputs[0];
     expect(again.metadata).toMatchObject({ reinspect: true });
     expect((await p.svc.getBatch(p.admin, green.id)).status).toBe('CONSUMED');
-    await acceptHandOver(t, p.inspector, again.id);
-    // Even an admin can't skip the re-inspection.
+    await acceptHandOver(t, p.exporter, again.id);
+    // The exporter holding it still can't stuff it into a container before it is inspected again.
     await expect(
-      p.svc.recordEvent(p.admin, { batchId: again.id, stage: 'CONTAINER_STUFFING', location: 'x', data: STAGE_DATA.CONTAINER_STUFFING }),
+      p.svc.recordEvent(p.exporter, { batchId: again.id, stage: 'CONTAINER_STUFFING', location: 'x', data: STAGE_DATA.CONTAINER_STUFFING }),
     ).rejects.toThrow(/Required stage .*QUALITY_CHECK/);
   });
 
@@ -302,18 +316,20 @@ describe('failed inspection (§0.3)', () => {
       }),
     ).rejects.toThrow(/Not been handed off|record result PASS/i);
     const grade2 = (
-      await p.lineage.createTransformation(p.admin, {
+      await p.lineage.createTransformation(p.processor, {
         kind: 'DOWNGRADE',
         stage: 'QUALITY_CHECK',
         location: 'x',
         data: { result: 'PASS', grade: 'G2', moisture: 12.4 },
         inputs: [{ lotId: green.id, quantity: 200 }],
         outputs: [{ productName: 'Nhân xanh loại 2', productType: 'Cà phê nhân xanh', quantity: 190, unit: 'kg' }],
+        assignNextTo: p.exporter.id,
       })
     ).outputs[0];
-    expect(grade2).toMatchObject({ status: 'ACTIVE', currentStage: 'QUALITY_CHECK', metadata: { downgradedFrom: green.id } });
-    // Past inspection: it goes on to container stuffing.
-    await step(t, p.admin, grade2.id, 'CONTAINER_STUFFING');
+    expect(grade2).toMatchObject({ status: 'IN_TRANSIT', currentStage: 'QUALITY_CHECK', metadata: { downgradedFrom: green.id } });
+    // Past inspection: the exporter takes it on to container stuffing.
+    await acceptHandOver(t, p.exporter, grade2.id);
+    await step(t, p.exporter, grade2.id, 'CONTAINER_STUFFING');
   });
 
   it('a rejected lot is destroyed with a record; its holder may do it', async () => {

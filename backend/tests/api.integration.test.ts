@@ -19,16 +19,21 @@ async function makeApp() {
 
   const farmer = await authService.provisionActor('Farmer', 'farmer@test.com', 'password1', 'FARMER', 'Farm', TENANT_SLUG);
   const admin = await authService.provisionActor('Admin', 'admin@test.com', 'password1', 'ADMIN', 'HQ', TENANT_SLUG);
+  // A mill to hand harvests to — ADMIN takes no custody of goods.
+  const mill = await authService.provisionActor('Mill', 'mill@test.com', 'password1', 'PROCESSOR', 'Mill', TENANT_SLUG);
 
   const farmerLogin = await authService.login({ email: 'farmer@test.com', password: 'password1' });
   const adminLogin = await authService.login({ email: 'admin@test.com', password: 'password1' });
+  const millLogin = await authService.login({ email: 'mill@test.com', password: 'password1' });
 
   return {
     app,
     farmer,
     admin,
+    mill,
     farmerToken: farmerLogin.token,
     adminToken: adminLogin.token,
+    millToken: millLogin.token,
   };
 }
 
@@ -79,7 +84,7 @@ describe('API route wiring', () => {
   });
 
   it('reaches the public full chain-verifier route without auth', async () => {
-    const { app, farmerToken, admin } = await makeApp();
+    const { app, farmerToken, mill } = await makeApp();
     const create = await request(app)
       .post('/api/batches')
       .set('Authorization', `Bearer ${farmerToken}`)
@@ -87,7 +92,7 @@ describe('API route wiring', () => {
     await request(app)
       .post('/api/events')
       .set('Authorization', `Bearer ${farmerToken}`)
-      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x', assignNextTo: admin.id });
+      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x', assignNextTo: mill.id });
 
     const res = await request(app).get(`/api/trace/public/${create.body.id}/full`);
     expect(res.status).toBe(200);
@@ -384,15 +389,15 @@ describe('API route wiring', () => {
     const missingField = await request(app)
       .post('/api/events')
       .set('Authorization', `Bearer ${processorToken}`)
-      .send({ batchId: create.body.id, stage: 'PROCESSING', location: 'x', assignNextTo: admin.id });
+      .send({ batchId: create.body.id, stage: 'PROCESSING', location: 'x' });
     expect(missingField.status).toBe(422);
     expect(missingField.body.issues).toEqual([expect.objectContaining({ field: 'method', code: 'required' })]);
 
     const processing = await request(app)
       .post('/api/events')
       .set('Authorization', `Bearer ${processorToken}`)
-      .send({ batchId: create.body.id, stage: 'PROCESSING', location: 'x', data: { method: 'WET' }, assignNextTo: admin.id });
-    expect(processing.status).toBe(201);
+      .send({ batchId: create.body.id, stage: 'PROCESSING', location: 'x', data: { method: 'WET' } });
+    expect(processing.status).toBe(201); // the mill keeps it: packing is also its job
   });
 
   it('exports batches as CSV', async () => {
@@ -501,23 +506,28 @@ describe('API route wiring', () => {
   });
 
   it('lists and resolves anomalies (ADMIN only)', async () => {
-    const { app, farmerToken, adminToken } = await makeApp();
+    const { app, farmerToken, adminToken, mill, millToken } = await makeApp();
     const create = await request(app)
       .post('/api/batches')
       .set('Authorization', `Bearer ${farmerToken}`)
       .send({ productName: 'X', productType: 'Nông sản', origin: 'x', quantity: 1, unit: 'kg' });
-    // Recorded via ADMIN (exempt from the custody hand-off requirement) since
-    // this test is about anomaly detection, not chain-of-custody enforcement —
-    // after the first HARVEST hands off to a specific next actor, the
-    // original farmer would no longer be its custodian for a second call.
     await request(app)
       .post('/api/events')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x' });
+      .set('Authorization', `Bearer ${farmerToken}`)
+      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x', assignNextTo: mill.id });
+    const inbox = await request(app).get('/api/transfers/incoming').set('Authorization', `Bearer ${millToken}`);
     await request(app)
-      .post('/api/events')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x' }); // duplicate -> anomaly
+      .post(`/api/transfers/${inbox.body[0].id}/respond`)
+      .set('Authorization', `Bearer ${millToken}`)
+      .send({ accept: true, receivedQuantity: 1 });
+    // The mill records PROCESSING twice by mistake → DUPLICATE_STAGE.
+    for (let i = 0; i < 2; i++) {
+      const r = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${millToken}`)
+        .send({ batchId: create.body.id, stage: 'PROCESSING', location: 'x', data: { method: 'WET' } });
+      expect(r.status).toBe(201);
+    }
 
     const forbidden = await request(app).get('/api/admin/anomalies').set('Authorization', `Bearer ${farmerToken}`);
     expect(forbidden.status).toBe(403);
@@ -527,11 +537,19 @@ describe('API route wiring', () => {
     expect(list.body.items.length).toBeGreaterThan(0);
 
     const anomalyId = list.body.items[0].id;
-    const resolve = await request(app)
+    // No reason → 422 (migration 020: a resolution must say why).
+    const noReason = await request(app)
       .patch(`/api/admin/anomalies/${anomalyId}/resolve`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(resolve.status).toBe(200);
-    expect(resolve.body.resolved).toBe(true);
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'EXPLAINED' });
+    expect(noReason.status).toBe(422);
+    const because = { resolution: 'EXPLAINED', reason: 'Ghi trùng do mất sóng, đã đối chiếu phiếu cân' };
+    // The mill that recorded the duplicate cannot close the alert on its own record (nor reach the route at all).
+    const own = await request(app).patch(`/api/admin/anomalies/${anomalyId}/resolve`).set('Authorization', `Bearer ${millToken}`).send(because);
+    expect(own.status).toBe(403);
+    const closed = await request(app).patch(`/api/admin/anomalies/${anomalyId}/resolve`).set('Authorization', `Bearer ${adminToken}`).send(because);
+    expect(closed.status).toBe(200);
+    expect(closed.body).toMatchObject({ resolved: true, resolution: 'EXPLAINED' });
   });
 
   it('lists actors (any authenticated role) but only lets ADMIN change status', async () => {
@@ -661,7 +679,7 @@ describe('API route wiring', () => {
   });
 
   it('public chain verifier exposes salts and head status, and hides tenant ids', async () => {
-    const { app, farmerToken, admin } = await makeApp();
+    const { app, farmerToken, admin, mill } = await makeApp();
     const create = await request(app)
       .post('/api/batches')
       .set('Authorization', `Bearer ${farmerToken}`)
@@ -669,7 +687,7 @@ describe('API route wiring', () => {
     await request(app)
       .post('/api/events')
       .set('Authorization', `Bearer ${farmerToken}`)
-      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x', assignNextTo: admin.id });
+      .send({ batchId: create.body.id, stage: 'HARVEST', location: 'x', assignNextTo: mill.id });
 
     const res = await request(app).get(`/api/trace/public/${create.body.id}/full`);
     expect(res.status).toBe(200);

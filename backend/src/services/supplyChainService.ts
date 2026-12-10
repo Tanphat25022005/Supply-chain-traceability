@@ -1,4 +1,4 @@
-import jwt from 'jsonwebtoken';
+import { createHash, randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { Database } from '../db/database';
 import { validateEventData } from '../domain/fieldSchema';
@@ -29,11 +29,13 @@ import { PostgresCatalogRepo } from '../repository/postgres/catalogRepo';
 import { IncomingTransfer, PostgresCustodyRepo } from '../repository/postgres/custodyRepo';
 import { PostgresLineageRepo } from '../repository/postgres/lineageRepo';
 import { PostgresPlotRepo } from '../repository/postgres/plotRepo';
+import { PostgresReceiptInvitationRepo, ReceiptInvitation } from '../repository/postgres/receiptInvitationRepo';
 import { detectNewAnomalies } from './anomalyDetector';
 import { CatalogContext } from './catalogContext';
 import { resolveNextAssignee } from './custody';
 import { checkOccurredAt } from './eventTime';
 import { LedgerWriter } from './ledgerWriter';
+import { emailDomain, isPlainEmailAddress, Mailer, maskEmail } from './mailer';
 import { getInvolvedActorIds } from './notificationScope';
 
 export { ConflictError, ForbiddenError, NotFoundError };
@@ -54,18 +56,60 @@ export interface SupplyChainRepos {
   lineageRepo: PostgresLineageRepo;
   catalogRepo: PostgresCatalogRepo;
   custodyRepo: PostgresCustodyRepo;
+  receiptInvitationRepo: PostgresReceiptInvitationRepo;
 }
 
 /** ADMIN and INSPECTOR may freeze, release and recall lots — whoever finds a problem acts on it. */
 const OVERSIGHT_ROLES: Actor['role'][] = ['ADMIN', 'INSPECTOR'];
-const RECEIPT_TOKEN_TYPE = 'import-receipt';
 /** Rounding slack for quantity comparisons. */
 const EPSILON = 1e-9;
 
-export interface ReceiptLink {
-  token: string;
-  expiresAt: Date;
+/** Where the buyer's receipt link is mailed from, and what it points at. */
+export interface ReceiptOptions {
+  /** Absent = links cannot be sent (production without SMTP_HOST). */
+  mailer?: Mailer;
+  /** Base URL of the web app, e.g. https://trace.example.com. */
+  publicOrigin?: string;
+}
+
+export interface ReceiptLinkDTO {
+  importerName: string;
+  email: string;
+  days: number;
+}
+
+/** What the exporter sees of a receipt link: never the token, the address only masked. */
+export interface ReceiptInvitationView {
+  id: string;
+  batchId: string;
   importerActorId: string;
+  sentTo: string;
+  createdAt: Date;
+  expiresAt: Date;
+  usedAt?: Date;
+  revokedAt?: Date;
+  status: 'OPEN' | 'USED' | 'REVOKED' | 'EXPIRED';
+}
+
+/**
+ * Webmail providers anyone can sign up to: sharing one of these says nothing,
+ * so for them only the exact address is compared, not the domain.
+ */
+const FREE_MAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.com.vn', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'web.de', 'mail.com',
+  'yandex.com', 'qq.com', '163.com', 'zoho.com',
+]);
+
+/** The same organisation's mailbox: same domain for a company domain, the same address for a webmail one. */
+function sameMailbox(a: string, b: string): boolean {
+  const da = emailDomain(a);
+  if (da !== emailDomain(b)) return false;
+  return FREE_MAIL_DOMAINS.has(da) ? a.toLowerCase() === b.toLowerCase() : true;
+}
+
+function hashReceiptToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 /** What a foreign buyer sees when opening a receipt link. */
@@ -102,8 +146,8 @@ export class SupplyChainService {
     private readonly db: Database,
     private readonly repos: SupplyChainRepos,
     private readonly realtime?: RealtimeEmitter,
-    /** Signs import-receipt links. */
-    private readonly tokenSecret: string = '',
+    /** How buyers' receipt links are delivered. */
+    private readonly receipts: ReceiptOptions = {},
   ) {
     this.ledger = new LedgerWriter(repos.eventRepo);
     this.catalogCtx = new CatalogContext(repos.catalogRepo);
@@ -116,7 +160,7 @@ export class SupplyChainService {
       if (dto.plotId) {
         const plot = await this.repos.plotRepo.findById(dto.plotId);
         if (!plot || plot.tenantId !== actor.tenantId) throw new NotFoundError('Plot not found');
-        if (actor.role !== 'ADMIN' && plot.ownerActorId !== actor.id) throw new ForbiddenError('This plot is not yours');
+        if (plot.ownerActorId !== actor.id) throw new ForbiddenError('This plot is not yours');
       }
       const productType = await this.catalogCtx.resolveProductType(dto.productTypeId, dto.productType);
       const unit = await this.repos.catalogRepo.unitFor(productType, dto.unit);
@@ -128,7 +172,7 @@ export class SupplyChainService {
       const workflow = await this.catalogCtx.workflowForNewLot(productType, dto.workflowCode);
       const rules = await this.catalogCtx.rules(workflow.id);
       const first = rules.steps[0];
-      if (actor.role !== 'ADMIN' && !first.roles.includes(actor.role)) {
+      if (!first.roles.includes(actor.role)) {
         throw new ForbiddenError(`Role ${actor.role} cannot start a lot in workflow ${workflow.code}`);
       }
 
@@ -210,14 +254,15 @@ export class SupplyChainService {
    */
   async listPendingForActor(actor: Actor): Promise<Batch[]> {
     return this.db.withTenant(actor.tenantId, () =>
-      this.repos.batchRepo.findPendingFor(actor.tenantId, actor.id, actor.role, actor.role === 'ADMIN'),
+      // ADMIN holds no goods, so its queue is empty: it oversees through the dashboard and alerts.
+      this.repos.batchRepo.findPendingFor(actor.tenantId, actor.id, actor.role, false),
     );
   }
 
   /** Lots this actor can use as inputs to a merge/split/transform. */
   async listInCustody(actor: Actor): Promise<Batch[]> {
     return this.db.withTenant(actor.tenantId, () =>
-      this.repos.batchRepo.findInCustody(actor.tenantId, actor.id, actor.role === 'ADMIN'),
+      this.repos.batchRepo.findInCustody(actor.tenantId, actor.id, false),
     );
   }
 
@@ -507,7 +552,9 @@ export class SupplyChainService {
       const pending = await this.repos.custodyRepo.findTransferForUpdate(transferId);
       if (!pending || pending.tenantId !== actor.tenantId) throw new NotFoundError('Transfer not found');
       if (pending.status !== 'PENDING') throw new ConflictError('Transfer has already been answered');
-      if (actor.role !== 'ADMIN' && pending.toActorId !== actor.id) throw new ForbiddenError('This transfer is not addressed to you');
+      // Only the receiver answers: confirming receipt is a statement about goods
+      // in one's own hands, which nobody — ADMIN included — can make for them.
+      if (pending.toActorId !== actor.id) throw new ForbiddenError('This transfer is not addressed to you');
       const lot = await this.lockBatch(actor, pending.batchId);
       if (lot.status === 'ON_HOLD') throw new ConflictError('Batch is on hold pending investigation');
       if (lot.status !== 'IN_TRANSIT') throw new ConflictError(`Batch is ${lot.status}, not in transit`);
@@ -586,13 +633,13 @@ export class SupplyChainService {
     return { transfer, batch };
   }
 
-  /** The sender (or ADMIN) withdraws a hand-over the receiver hasn't answered. */
+  /** The sender withdraws a hand-over the receiver hasn't answered. */
   async cancelTransfer(actor: Actor, transferId: string): Promise<{ transfer: Transfer; batch: Batch }> {
     return this.db.withTenant(actor.tenantId, async () => {
       const pending = await this.repos.custodyRepo.findTransferForUpdate(transferId);
       if (!pending || pending.tenantId !== actor.tenantId) throw new NotFoundError('Transfer not found');
       if (pending.status !== 'PENDING') throw new ConflictError('Transfer has already been answered');
-      if (actor.role !== 'ADMIN' && pending.fromActorId !== actor.id) throw new ForbiddenError('Only the sender can cancel this transfer');
+      if (pending.fromActorId !== actor.id) throw new ForbiddenError('Only the sender can cancel this transfer');
       const lot = await this.lockBatch(actor, pending.batchId);
       if (lot.status === 'ON_HOLD') throw new ConflictError('Batch is on hold pending investigation');
       const rules = await this.catalogCtx.rulesFor(lot);
@@ -613,7 +660,7 @@ export class SupplyChainService {
 
   async listIncomingTransfers(actor: Actor): Promise<IncomingTransfer[]> {
     return this.db.withTenant(actor.tenantId, () =>
-      this.repos.custodyRepo.incoming(actor.tenantId, actor.id, actor.role === 'ADMIN'),
+      this.repos.custodyRepo.incoming(actor.tenantId, actor.id),
     );
   }
 
@@ -855,64 +902,209 @@ export class SupplyChainService {
   // ── The foreign buyer confirms arrival (no account) ─────────────────────
 
   /**
-   * After EXPORT, the exporter issues a time-limited link for the buyer. The
-   * buyer becomes an IMPORTER actor of this tenant (no password — it can't
-   * sign in) so their confirmation is an ordinary, attributable ledger event.
+   * After EXPORT, the exporter names the buyer and the buyer's email; the
+   * server mails the buyer a single-use, time-limited link (migration 021).
+   * The raw token is never returned to the exporter — the API answers with
+   * the masked address only. The buyer becomes an IMPORTER actor of this
+   * tenant (no password — it can't sign in) so their confirmation is an
+   * ordinary, attributable ledger event.
    */
-  async createReceiptLink(actor: Actor, batchId: string, importerName: string, days: number): Promise<ReceiptLink> {
-    if (actor.role !== 'EXPORTER' && actor.role !== 'ADMIN') throw new ForbiddenError('Only the exporter can issue a receipt link');
+  async sendReceiptLink(actor: Actor, batchId: string, dto: ReceiptLinkDTO): Promise<ReceiptInvitationView> {
+    const mailer = this.requireMailer();
+    const { invitation, token } = await this.issueReceiptInvitation(actor, batchId, dto);
+    await this.mailReceiptLink(mailer, invitation, token);
+    return this.receiptInvitationView(invitation);
+  }
+
+  /** Revokes the open link of a lot and mails a fresh one to the same buyer and address. */
+  async resendReceiptLink(actor: Actor, batchId: string, invitationId: string, days: number): Promise<ReceiptInvitationView> {
+    const mailer = this.requireMailer();
+    const { invitation, token } = await this.issueReceiptInvitation(actor, batchId, { days, resendOf: invitationId });
+    await this.mailReceiptLink(mailer, invitation, token);
+    return this.receiptInvitationView(invitation);
+  }
+
+  /**
+   * Creates the invitation and returns its raw token. Not exposed by any
+   * route: the token leaves the server only inside the buyer's email (and,
+   * for the demo seed, straight into the confirmation it seeds).
+   */
+  async issueReceiptInvitation(
+    actor: Actor,
+    batchId: string,
+    dto: { importerName?: string; email?: string; days: number; resendOf?: string },
+  ): Promise<{ invitation: ReceiptInvitation; token: string }> {
+    this.assertMayIssueReceiptLinks(actor);
     return this.db.withTenant(actor.tenantId, async () => {
       const batch = await this.lockBatch(actor, batchId);
       const rules = await this.catalogCtx.rulesFor(batch);
+      if (batch.currentStage && rules.kind(batch.currentStage) === 'RECEIPT') throw new ConflictError('Receipt has already been confirmed');
       if (!batch.currentStage || rules.kind(batch.currentStage) !== 'EXPORT') throw new ConflictError('The lot has not been exported yet');
-      const receipt = rules.steps.find((s) => rules.kind(s.stage) === 'RECEIPT');
-      if (!receipt) throw new ConflictError("This lot's workflow has no receipt step");
+      if (!rules.steps.some((s) => rules.kind(s.stage) === 'RECEIPT')) throw new ConflictError("This lot's workflow has no receipt step");
       if (batch.status !== 'ACTIVE') throw new ConflictError(`Batch is ${batch.status}`);
 
-      const importerId = uuidv4();
-      const name = importerName.trim();
-      await this.repos.actorRepo.create({
-        id: importerId,
-        name,
-        email: `importer-${importerId}@receipt.tracechain.local`,
-        passwordHash: '!', // never a valid bcrypt hash: this account cannot sign in
-        role: 'IMPORTER',
-        organization: name,
-        tenantId: actor.tenantId,
-        createdAt: new Date(),
-        isActive: true,
+      let importerId: string;
+      let email: string;
+      let importerName: string;
+      if (dto.resendOf) {
+        const previous = await this.repos.receiptInvitationRepo.findById(dto.resendOf);
+        if (!previous || previous.tenantId !== actor.tenantId || previous.batchId !== batch.id) throw new NotFoundError('Receipt link not found');
+        if (previous.usedAt) throw new ConflictError('Receipt has already been confirmed');
+        importerId = previous.importerActorId;
+        email = previous.email;
+        importerName = (await this.repos.actorRepo.findById(importerId))?.organization ?? '';
+      } else {
+        importerName = (dto.importerName ?? '').trim();
+        email = (dto.email ?? '').trim();
+        if (!importerName) {
+          throw new ValidationError('importerName is required', [{ field: 'importerName', code: 'required', message: 'importerName is required' }]);
+        }
+        if (!isPlainEmailAddress(email)) {
+          throw new ValidationError('A plain email address is required', [
+            { field: 'email', code: 'not_text', message: 'email must be a plain address (name@domain)' },
+          ]);
+        }
+        // The link authorises the confirmation: it must not go to someone inside the workspace.
+        const members = await this.repos.actorRepo.findAllByTenant(actor.tenantId);
+        if (members.some((m) => m.role !== 'IMPORTER' && m.email.toLowerCase() === email.toLowerCase())) {
+          throw new ConflictError("The buyer's link cannot be sent to a member of this workspace");
+        }
+        importerId = uuidv4();
+        await this.repos.actorRepo.create({
+          id: importerId,
+          name: importerName,
+          email: `importer-${importerId}@receipt.tracechain.local`,
+          passwordHash: '!', // never a valid bcrypt hash: this account cannot sign in
+          role: 'IMPORTER',
+          organization: importerName,
+          tenantId: actor.tenantId,
+          createdAt: new Date(),
+          isActive: true,
+        });
+      }
+
+      const now = new Date();
+      const revoked = await this.repos.receiptInvitationRepo.revokeOpen(batch.id, now);
+      const token = randomBytes(32).toString('base64url');
+      const invitation = await this.repos.receiptInvitationRepo.create(
+        {
+          id: uuidv4(),
+          tenantId: actor.tenantId,
+          batchId: batch.id,
+          importerActorId: importerId,
+          email,
+          createdBy: actor.id,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + Math.round(dto.days * 24 * 60 * 60 * 1000)),
+        },
+        hashReceiptToken(token),
+      );
+      await this.audit(actor, dto.resendOf ? 'RECEIPT_LINK_RESENT' : 'RECEIPT_LINK_CREATED', 'batch', batch.id, {
+        importer: importerName,
+        importerActorId: importerId,
+        invitationId: invitation.id,
+        sentTo: maskEmail(email),
+        days: dto.days,
+        revoked: revoked.map((r) => r.id),
       });
-      const expiresInSeconds = Math.round(days * 24 * 60 * 60);
-      const token = jwt.sign({ typ: RECEIPT_TOKEN_TYPE, bid: batch.id, tid: batch.tenantId, aid: importerId }, this.tokenSecret, {
-        expiresIn: expiresInSeconds,
-      });
-      await this.audit(actor, 'RECEIPT_LINK_CREATED', 'batch', batch.id, { importer: name, importerActorId: importerId, days });
-      return { token, expiresAt: new Date(Date.now() + expiresInSeconds * 1000), importerActorId: importerId };
+      return { invitation, token };
     });
   }
 
-  private verifyReceiptToken(batchId: string, token: string): { tenantId: string; importerId: string; expiresAt?: Date } {
-    try {
-      const c = jwt.verify(token, this.tokenSecret) as { typ?: string; bid?: string; tid?: string; aid?: string; exp?: number };
-      if (c.typ === RECEIPT_TOKEN_TYPE && c.bid === batchId && c.tid && c.aid) {
-        return { tenantId: c.tid, importerId: c.aid, expiresAt: c.exp ? new Date(c.exp * 1000) : undefined };
+  async listReceiptLinks(actor: Actor, batchId: string): Promise<ReceiptInvitationView[]> {
+    this.assertMayIssueReceiptLinks(actor);
+    return this.db.withTenant(actor.tenantId, async () => {
+      const batch = await this.repos.batchRepo.findById(batchId);
+      if (!batch || batch.tenantId !== actor.tenantId) throw new NotFoundError('Batch not found');
+      return (await this.repos.receiptInvitationRepo.listForBatch(batch.id)).map((i) => this.receiptInvitationView(i));
+    });
+  }
+
+  async revokeReceiptLink(actor: Actor, batchId: string, invitationId: string): Promise<ReceiptInvitationView> {
+    this.assertMayIssueReceiptLinks(actor);
+    return this.db.withTenant(actor.tenantId, async () => {
+      const batch = await this.lockBatch(actor, batchId);
+      const invitation = await this.repos.receiptInvitationRepo.findById(invitationId);
+      if (!invitation || invitation.tenantId !== actor.tenantId || invitation.batchId !== batch.id) {
+        throw new NotFoundError('Receipt link not found');
       }
-    } catch {
-      // fall through
+      if (invitation.usedAt || invitation.revokedAt) throw new ConflictError('Receipt link is no longer open');
+      const [revoked] = await this.repos.receiptInvitationRepo.revokeOpen(batch.id, new Date());
+      await this.audit(actor, 'RECEIPT_LINK_REVOKED', 'batch', batch.id, { invitationId });
+      return this.receiptInvitationView(revoked ?? invitation);
+    });
+  }
+
+  private requireMailer(): Mailer {
+    if (!this.receipts.mailer) {
+      throw new ConflictError('Email delivery is not configured on this server (SMTP_HOST) — receipt links cannot be sent');
     }
-    throw new ForbiddenError('Receipt link is invalid or has expired');
+    return this.receipts.mailer;
+  }
+
+  private assertMayIssueReceiptLinks(actor: Actor): void {
+    if (actor.role !== 'EXPORTER') throw new ForbiddenError('Only the exporter can issue a receipt link');
+  }
+
+  private receiptInvitationView(i: ReceiptInvitation): ReceiptInvitationView {
+    return {
+      id: i.id,
+      batchId: i.batchId,
+      importerActorId: i.importerActorId,
+      sentTo: maskEmail(i.email),
+      createdAt: i.createdAt,
+      expiresAt: i.expiresAt,
+      usedAt: i.usedAt,
+      revokedAt: i.revokedAt,
+      status: i.usedAt ? 'USED' : i.revokedAt ? 'REVOKED' : i.expiresAt <= new Date() ? 'EXPIRED' : 'OPEN',
+    };
+  }
+
+  private async mailReceiptLink(mailer: Mailer, invitation: ReceiptInvitation, token: string): Promise<void> {
+    const origin = (this.receipts.publicOrigin ?? '').replace(/\/+$/, '');
+    const url = `${origin}/receipt?batch=${encodeURIComponent(invitation.batchId)}&token=${encodeURIComponent(token)}`;
+    const expires = invitation.expiresAt.toISOString().slice(0, 10);
+    await mailer.send({
+      to: invitation.email,
+      subject: 'Confirm receipt of your shipment / Xác nhận đã nhận hàng',
+      text: [
+        'Your supplier has shipped a lot to you and asks you to confirm what arrived.',
+        'Nhà cung cấp đã xuất một lô hàng cho quý khách và đề nghị xác nhận số hàng đã nhận.',
+        '',
+        url,
+        '',
+        `This link works once and expires on ${expires}. If you did not expect it, ignore this email.`,
+        `Đường link chỉ dùng được một lần và hết hạn ngày ${expires}. Nếu quý khách không chờ thư này, hãy bỏ qua.`,
+      ].join('\n'),
+    });
+  }
+
+  /** The invitation behind a token, in the lot's tenant — a spent one included; unknown, revoked or expired ones refused. */
+  private async openReceiptInvitation(batchId: string, token: string, forUpdate: boolean): Promise<ReceiptInvitation> {
+    const invitation = token ? await this.repos.receiptInvitationRepo.findByToken(batchId, hashReceiptToken(token), forUpdate) : null;
+    if (!invitation || invitation.revokedAt || (!invitation.usedAt && invitation.expiresAt <= new Date())) {
+      throw new ForbiddenError('Receipt link is invalid or has expired');
+    }
+    return invitation;
+  }
+
+  private async receiptTenant(batchId: string): Promise<string> {
+    const tenantId = await this.repos.batchRepo.resolveTenantId(batchId);
+    if (!tenantId) throw new ForbiddenError('Receipt link is invalid or has expired');
+    return tenantId;
   }
 
   async receiptInfo(batchId: string, token: string): Promise<ReceiptInfo> {
-    const { tenantId, importerId, expiresAt } = this.verifyReceiptToken(batchId, token);
+    const tenantId = await this.receiptTenant(batchId);
     return this.db.withTenant(tenantId, async () => {
+      const invitation = await this.openReceiptInvitation(batchId, token, false);
       const batch = await this.repos.batchRepo.findById(batchId);
       if (!batch) throw new NotFoundError('Batch not found');
       const rules = await this.catalogCtx.rulesFor(batch);
       const events = await this.repos.eventRepo.findByBatchId(batchId);
       const exportEvent = [...events].reverse().find((e) => e.kind === 'OBSERVE' && rules.kind(e.stage) === 'EXPORT');
       const exporter = exportEvent ? await this.repos.actorRepo.findById(exportEvent.actorId) : null;
-      const importer = await this.repos.actorRepo.findById(importerId);
+      const importer = await this.repos.actorRepo.findById(invitation.importerActorId);
       return {
         batchId,
         productName: batch.productName,
@@ -921,16 +1113,18 @@ export class SupplyChainService {
         exporter: exporter?.organization ?? '',
         importer: importer?.organization ?? '',
         exportData: exportEvent?.data ?? {},
-        alreadyReceived: !!batch.currentStage && rules.kind(batch.currentStage) === 'RECEIPT',
-        expiresAt,
+        alreadyReceived: !!invitation.usedAt || (!!batch.currentStage && rules.kind(batch.currentStage) === 'RECEIPT'),
+        expiresAt: invitation.expiresAt,
       };
     });
   }
 
   async recordImportReceipt(batchId: string, token: string, dto: ImportReceiptDTO): Promise<TraceEvent> {
-    const { tenantId, importerId } = this.verifyReceiptToken(batchId, token);
-    const { event, anomaly, recipients } = await this.db.withTenant(tenantId, async () => {
-      const importer = await this.repos.actorRepo.findById(importerId);
+    const tenantId = await this.receiptTenant(batchId);
+    const { event, anomalies, recipients } = await this.db.withTenant(tenantId, async () => {
+      const invitation = await this.openReceiptInvitation(batchId, token, true);
+      if (invitation.usedAt) throw new ConflictError('Receipt has already been confirmed');
+      const importer = await this.repos.actorRepo.findById(invitation.importerActorId);
       if (!importer || importer.role !== 'IMPORTER' || !importer.isActive) throw new ForbiddenError('Receipt link is invalid or has expired');
       const batch = await this.lockBatch(importer, batchId);
       const rules = await this.catalogCtx.rulesFor(batch);
@@ -950,6 +1144,12 @@ export class SupplyChainService {
           { field: 'receivedQuantity', code: 'above_max', message: `receivedQuantity must be at most ${shipped}` },
         ]);
       }
+      // System claims, not form fields: which invitation was used and the
+      // buyer's email domain — so a confirmation sent to the exporter's own
+      // domain shows in the hash chain, not just in a server log.
+      const buyerDomain = emailDomain(invitation.email);
+      data.receiptInvitationId = invitation.id;
+      data.buyerEmailDomain = buyerDomain;
 
       const event = await this.ledger.append(batch, {
         stage: step.stage,
@@ -961,27 +1161,48 @@ export class SupplyChainService {
         occurredAt: await this.custodyTime(batch),
         fieldSchemaId: schema?.id,
       });
+      await this.repos.receiptInvitationRepo.markUsed(invitation.id, event.timestamp, event.id);
       await this.repos.batchRepo.advanceStage(batch.id, step.stage, null);
+      const anomalies: Anomaly[] = [];
       const shortfall = shipped - dto.receivedQuantity;
-      let anomaly: Anomaly | undefined;
       if (shortfall > EPSILON) {
         await this.repos.batchRepo.setStatus(batch.id, 'ACTIVE', { addLost: shortfall });
         const settings = await this.repos.catalogRepo.productSettings(batch.productTypeId);
         if (shortfall > shipped * settings.transitLossTolerance + EPSILON) {
-          anomaly = await this.flag(
-            batch,
-            'QUANTITY_DISCREPANCY',
-            'HIGH',
-            `Bên nhập khẩu nhận ${dto.receivedQuantity.toLocaleString('vi-VN')} / ${shipped.toLocaleString('vi-VN')} ${batch.unit} — thiếu vượt mức cho phép`,
-            event.id,
+          anomalies.push(
+            await this.flag(
+              batch,
+              'QUANTITY_DISCREPANCY',
+              'HIGH',
+              `Bên nhập khẩu nhận ${dto.receivedQuantity.toLocaleString('vi-VN')} / ${shipped.toLocaleString('vi-VN')} ${batch.unit} — thiếu vượt mức cho phép`,
+              event.id,
+            ),
           );
         }
       }
-      await this.audit(importer, 'IMPORT_RECEIVED', 'batch', batch.id, { receivedQuantity: dto.receivedQuantity, condition: dto.condition });
+      const members = await this.repos.actorRepo.findAllByTenant(tenantId);
+      if (members.some((m) => m.role !== 'IMPORTER' && sameMailbox(m.email, invitation.email))) {
+        anomalies.push(
+          await this.flag(
+            batch,
+            'RECEIPT_EMAIL_MATCHES_TENANT',
+            'HIGH',
+            FREE_MAIL_DOMAINS.has(buyerDomain)
+              ? 'Bên nhập khẩu xác nhận từ đúng địa chỉ email của một thành viên trong không gian làm việc'
+              : `Bên nhập khẩu xác nhận từ tên miền @${buyerDomain}, trùng với tên miền email của thành viên trong không gian làm việc`,
+            event.id,
+          ),
+        );
+      }
+      await this.audit(importer, 'IMPORT_RECEIVED', 'batch', batch.id, {
+        receivedQuantity: dto.receivedQuantity,
+        condition: dto.condition,
+        invitationId: invitation.id,
+      });
       const events = await this.repos.eventRepo.findByBatchId(batch.id);
-      return { event, anomaly, recipients: getInvolvedActorIds(events, batch) };
+      return { event, anomalies, recipients: getInvolvedActorIds(events, batch) };
     });
-    if (anomaly) this.realtime?.emitAnomaly(anomaly, recipients);
+    for (const anomaly of anomalies) this.realtime?.emitAnomaly(anomaly, recipients);
     return event;
   }
 
@@ -1015,9 +1236,8 @@ export class SupplyChainService {
     }
   }
 
-  /** Throws unless `actor` is the batch's current custodian (or ADMIN, which overrides). */
+  /** Throws unless `actor` is the batch's current custodian. Nobody — ADMIN included — acts on goods in someone else's hands. */
   private assertCustody(actor: Actor, batch: Pick<Batch, 'assignedToActorId'>): void {
-    if (actor.role === 'ADMIN') return;
     if (batch.assignedToActorId && batch.assignedToActorId !== actor.id) {
       throw new ForbiddenError('This batch has not been handed off to you yet');
     }
@@ -1029,6 +1249,7 @@ export class SupplyChainService {
     if (!other || other.tenantId !== actor.tenantId) throw new NotFoundError('Assigned actor not found');
     if (!other.isActive) throw new ConflictError('Assigned actor account is inactive');
     if (other.role === 'IMPORTER') throw new ConflictError('IMPORTER cannot handle stage — use a receipt link');
+    if (other.role === 'ADMIN') throw new ConflictError('ADMIN does not take custody of goods');
     return other.id;
   }
 

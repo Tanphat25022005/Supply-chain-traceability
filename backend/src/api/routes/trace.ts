@@ -5,7 +5,7 @@ import { TraceDirection, TraceService } from '../../services/traceService';
 import { requireAuth } from '../middleware/auth';
 import { asyncHandler } from '../middleware/error';
 import { validateBody } from '../middleware/validate';
-import { importReceiptSchema, receiptLinkSchema, verificationLinkSchema } from '../../validation/schemas';
+import { importReceiptSchema, receiptLinkSchema, resendReceiptLinkSchema, verificationLinkSchema } from '../../validation/schemas';
 import { z } from 'zod';
 import { SupplyChainService } from '../../services/supplyChainService';
 
@@ -41,7 +41,7 @@ export function traceRoutes(
     }),
   );
 
-  // Public — the foreign buyer opens the receipt link the exporter sent...
+  // Public — the foreign buyer opens the receipt link the server emailed them...
   router.get(
     '/public/:batchId/receipt',
     asyncHandler(async (req, res) => {
@@ -62,12 +62,37 @@ export function traceRoutes(
 
   router.use(requireAuth(authService));
 
+  // The exporter names the buyer and the buyer's email; the server mails the
+  // link. The response carries the masked address, never the link itself.
   router.post(
     '/:batchId/receipt-links',
     validateBody(receiptLinkSchema),
     asyncHandler(async (req, res) => {
-      const { importerName, days } = req.body as z.infer<typeof receiptLinkSchema>;
-      res.status(201).json(await supplyChainService.createReceiptLink(req.actor!, req.params.batchId, importerName, days));
+      const dto = req.body as z.infer<typeof receiptLinkSchema>;
+      res.status(201).json(await supplyChainService.sendReceiptLink(req.actor!, req.params.batchId, dto));
+    }),
+  );
+
+  router.get(
+    '/:batchId/receipt-links',
+    asyncHandler(async (req, res) => {
+      res.json(await supplyChainService.listReceiptLinks(req.actor!, req.params.batchId));
+    }),
+  );
+
+  router.post(
+    '/:batchId/receipt-links/:invitationId/resend',
+    validateBody(resendReceiptLinkSchema),
+    asyncHandler(async (req, res) => {
+      const { days } = req.body as z.infer<typeof resendReceiptLinkSchema>;
+      res.status(201).json(await supplyChainService.resendReceiptLink(req.actor!, req.params.batchId, req.params.invitationId, days));
+    }),
+  );
+
+  router.delete(
+    '/:batchId/receipt-links/:invitationId',
+    asyncHandler(async (req, res) => {
+      res.json(await supplyChainService.revokeReceiptLink(req.actor!, req.params.batchId, req.params.invitationId));
     }),
   );
 

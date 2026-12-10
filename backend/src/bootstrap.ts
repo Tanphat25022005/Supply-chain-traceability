@@ -17,6 +17,7 @@ import { PostgresEventRepo } from './repository/postgres/eventRepo';
 import { PostgresInvitationRepo } from './repository/postgres/invitationRepo';
 import { PostgresLineageRepo } from './repository/postgres/lineageRepo';
 import { PostgresPlotRepo } from './repository/postgres/plotRepo';
+import { PostgresReceiptInvitationRepo } from './repository/postgres/receiptInvitationRepo';
 import { PostgresReportRepo } from './repository/postgres/reportRepo';
 import { PostgresRefreshTokenRepo } from './repository/postgres/refreshTokenRepo';
 import { PostgresStatsRepo } from './repository/postgres/statsRepo';
@@ -30,6 +31,7 @@ import { SupplyChainService } from './services/supplyChainService';
 import { TraceService } from './services/traceService';
 import { LineageService } from './services/lineageService';
 import { PlotService } from './services/plotService';
+import { Mailer, mailerFromEnv } from './services/mailer';
 
 export interface AppConfig {
   jwtSecret: string;
@@ -38,6 +40,10 @@ export interface AppConfig {
   auth?: AuthOptions;
   /** Blockchain anchoring (ANCHOR_* env); absent = anchoring disabled. */
   anchor?: AnchorConfig;
+  /** Delivers buyers' receipt links (SMTP_* env); absent = they cannot be sent. */
+  mailer?: Mailer;
+  /** Base URL of the web app, for links in emails. */
+  publicOrigin?: string;
 }
 
 /** Public facts about where events are anchored — the verifier reads the contract itself. */
@@ -81,14 +87,15 @@ export function createContext(db: Database, config: AppConfig): AppContext {
   const lineageRepo = new PostgresLineageRepo(db);
   const catalogRepo = new PostgresCatalogRepo(db);
   const custodyRepo = new PostgresCustodyRepo(db);
+  const receiptInvitationRepo = new PostgresReceiptInvitationRepo(db);
   const organizationOf = async (actorId: string) => (await actorRepo.findById(actorId))?.organization ?? '';
 
   const realtime = new SocketRealtimeEmitter();
   const supplyChainService = new SupplyChainService(
     db,
-    { batchRepo, eventRepo, anomalyRepo, auditLogRepo, actorRepo, plotRepo, lineageRepo, catalogRepo, custodyRepo },
+    { batchRepo, eventRepo, anomalyRepo, auditLogRepo, actorRepo, plotRepo, lineageRepo, catalogRepo, custodyRepo, receiptInvitationRepo },
     realtime,
-    config.jwtSecret,
+    { mailer: config.mailer, publicOrigin: config.publicOrigin },
   );
   const lineageService = new LineageService(
     db,
@@ -267,6 +274,8 @@ export async function bootstrap(): Promise<AppContext> {
       jwtSecret,
       legacyLedgerKey: process.env.LEDGER_SIGNING_KEY || undefined,
       anchor: anchorConfigFromEnv() ?? undefined,
+      mailer: mailerFromEnv(),
+      publicOrigin: process.env.PUBLIC_ORIGIN ?? `http://localhost:${process.env.PORT ?? 3000}`,
     });
     if (shouldSeedDemoData()) await seedDemoData(ctx);
     return ctx;

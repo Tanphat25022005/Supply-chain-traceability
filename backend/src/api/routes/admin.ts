@@ -6,7 +6,7 @@ import { AuthService } from '../../services/authService';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { asyncHandler } from '../middleware/error';
 import { validateBody, validateQuery } from '../middleware/validate';
-import { anomalyListQuerySchema, createInvitationSchema, paginationSchema } from '../../validation/schemas';
+import { anomalyListQuerySchema, createInvitationSchema, paginationSchema, resolveAnomalySchema } from '../../validation/schemas';
 
 export function adminRoutes(
   adminService: AdminService,
@@ -37,8 +37,10 @@ export function adminRoutes(
 
   router.patch(
     '/anomalies/:id/resolve',
+    validateBody(resolveAnomalySchema),
     asyncHandler(async (req, res) => {
-      res.json(await adminService.resolveAnomaly(req.actor!, req.params.id));
+      const dto = req.body as z.infer<typeof resolveAnomalySchema>;
+      res.json(await adminService.resolveAnomaly(req.actor!, req.params.id, dto));
     }),
   );
 

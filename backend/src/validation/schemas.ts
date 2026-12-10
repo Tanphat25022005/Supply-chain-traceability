@@ -177,7 +177,20 @@ export const disposeBatchSchema = z.object({
 
 export const receiptLinkSchema = z.object({
   importerName: z.string().trim().min(1).max(200),
+  // The server mails the link here; the API never returns it (migration 021).
+  email: z.string().trim().max(254),
   days: z.number().int().min(1).max(90).default(30),
+});
+
+export const resendReceiptLinkSchema = z.object({
+  days: z.number().int().min(1).max(90).default(30),
+});
+
+// The 20-character minimum is checked by the service (422 with a field issue),
+// so a missing reason and a too-short one get the same answer.
+export const resolveAnomalySchema = z.object({
+  resolution: z.enum(['EXPLAINED', 'CORRECTED', 'FALSE_POSITIVE']),
+  reason: z.string().max(1000).default(''),
 });
 
 export const importReceiptSchema = z.object({

@@ -156,7 +156,8 @@ export function remainingOf(batch: Pick<Batch, 'quantity' | 'consumedQuantity' |
  * Event kinds. OBSERVE records a workflow stage; the lineage kinds are the
  * first event of a lot made from other lots (docs/SPEC_PHASE1.md §3); the
  * custody/status kinds record a hand-over or a status change (migration 018),
- * so those are hash-chained and anchored like any stage record.
+ * or the closing of an alert (migration 020), so those are hash-chained and
+ * anchored like any stage record.
  */
 export type TransformationKind = 'MERGE' | 'SPLIT' | 'TRANSFORM' | 'REWORK' | 'DOWNGRADE';
 export type CustodyEventKind =
@@ -167,7 +168,9 @@ export type CustodyEventKind =
   | 'HOLD'
   | 'RELEASE'
   | 'RECALL'
-  | 'DISPOSE';
+  | 'DISPOSE'
+  /** An alert on the lot was closed, with its reason (migration 020). */
+  | 'ANOMALY_RESOLVED';
 export type EventKind = 'OBSERVE' | TransformationKind | CustodyEventKind;
 
 export const LINEAGE_KINDS: TransformationKind[] = ['MERGE', 'SPLIT', 'TRANSFORM', 'REWORK', 'DOWNGRADE'];
@@ -236,7 +239,12 @@ export type AnomalyType =
   | 'LATE_ENTRY'
   | 'RECALL_INVESTIGATION'
   | 'QC_CONDITION'
-  | 'CONFLICT_OF_INTEREST';
+  | 'CONFLICT_OF_INTEREST'
+  /** The buyer confirmed receipt from an email address/domain of the workspace itself (migration 021). */
+  | 'RECEIPT_EMAIL_MATCHES_TENANT';
+
+/** How an alert was closed (migration 020). */
+export type AnomalyResolution = 'EXPLAINED' | 'CORRECTED' | 'FALSE_POSITIVE';
 
 export interface Anomaly {
   id: string;
@@ -250,6 +258,11 @@ export interface Anomaly {
   resolved: boolean;
   resolvedBy?: string;
   resolvedAt?: Date;
+  /** Absent on alerts closed before migration 020 (closed without a reason). */
+  resolution?: AnomalyResolution;
+  resolutionReason?: string;
+  /** The ANOMALY_RESOLVED ledger event that closed it. */
+  resolveEventId?: string;
 }
 
 export interface TraceResult {
@@ -281,7 +294,10 @@ export interface PublicTrace {
   >;
   stageCount: number;
   isValid: boolean;
+  /** Some alert on the lot is still open. */
   hasAnomalies: boolean;
+  /** Alerts raised on the lot: how many, and how many were closed with a recorded reason. */
+  anomalySummary: { total: number; open: number; resolved: number };
   journey: PublicJourneyStep[];
   /** Set when the lot was assembled from other lots: how many harvests feed it, from where, by whom. */
   origins?: PublicOrigins;

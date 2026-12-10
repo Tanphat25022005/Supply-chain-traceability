@@ -2,6 +2,7 @@ import {
   Actor,
   ActorRole,
   Anomaly,
+  AnomalyResolution,
   AnomalyListQuery,
   AuditLogEntry,
   Batch,
@@ -127,10 +128,19 @@ export interface IAnomalyRepo {
   /** Insert unless an unresolved CHAIN_TAMPERED alert already exists for the batch (unique partial index). */
   createTamperAlertIfAbsent(anomaly: Anomaly): Promise<Anomaly | null>;
   findById(id: string): Promise<Anomaly | null>;
+  /** Locks the alert row for the rest of the transaction. */
+  findByIdForUpdate(id: string): Promise<Anomaly | null>;
   findByBatchId(batchId: string): Promise<Anomaly[]>;
   findPageByTenant(tenantId: string, query: AnomalyListQuery): Promise<PaginatedResult<Anomaly>>;
-  /** Resolves only if still unresolved; null otherwise (already resolved, or not found). */
-  resolve(id: string, resolvedBy: string): Promise<Anomaly | null>;
+  /**
+   * Resolves only if still unresolved; null otherwise (already resolved, or not found).
+   * `eventId` is the ANOMALY_RESOLVED ledger event already appended for it (migration 020).
+   */
+  resolve(
+    id: string,
+    resolvedBy: string,
+    how: { resolution: AnomalyResolution; reason: string; eventId: string; at: Date },
+  ): Promise<Anomaly | null>;
   /** Most recent anomalies, optionally limited to batches `involvingActorId` is involved in. */
   findRecent(tenantId: string, limit: number, involvingActorId?: string): Promise<Anomaly[]>;
 }

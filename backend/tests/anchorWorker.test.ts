@@ -1,19 +1,20 @@
 import { AnchorWorker } from '../src/anchor/anchorWorker';
 import { verifyInclusion } from '../src/ledger/merkle';
 import { FakeChain } from './helpers/fakeChain';
-import { createActor, createTenant, sampleBatch, TestDb, useTestDatabase } from './helpers/testDb';
+import { createActor, createTenant, harvestedLot, TestDb, useTestDatabase } from './helpers/testDb';
 
 const getDb = useTestDatabase();
 
+/** `perTenant[i]` lots in tenant i, each with two ledger events (HARVEST + TRANSFER_OUT); returns every event id. */
 async function seedEvents(t: TestDb, perTenant: number[]) {
   const ids: string[] = [];
   for (const n of perTenant) {
     const tenant = await createTenant(t);
-    const admin = await createActor(t, tenant, 'ADMIN');
+    const farmer = await createActor(t, tenant, 'FARMER');
+    const processor = await createActor(t, tenant, 'PROCESSOR');
     for (let i = 0; i < n; i++) {
-      const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-      const e = await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: `x${i}` });
-      ids.push(e.id);
+      const { batch } = await harvestedLot(t, farmer, processor, { location: `x${i}` });
+      ids.push(...(await t.ctx.traceService.verifyPublic(batch.id)).events.map((e) => e.id));
     }
   }
   return ids;
@@ -47,7 +48,8 @@ describe('AnchorWorker', () => {
     expect(await w.tick()).toEqual({ action: 'idle' });
 
     const [anchor] = await t.ctx.anchorStore.findRecent(5);
-    expect(anchor).toMatchObject({ status: 'confirmed', leafCount: 5, chainId: 31337 });
+    expect(eventIds).toHaveLength(10);
+    expect(anchor).toMatchObject({ status: 'confirmed', leafCount: 10, chainId: 31337 });
     expect(chain.anchoredRoots()).toEqual([anchor.root]);
 
     const rows = await t.ownerPool.query(
@@ -70,18 +72,18 @@ describe('AnchorWorker', () => {
     await w.tick();
     await w.tick();
     const anchors = await t.ctx.anchorStore.findRecent(5);
-    expect(anchors.map((a) => a.leafCount)).toEqual([1, 2]);
-    expect(await leafCount(t)).toBe(3);
+    expect(anchors.map((a) => a.leafCount)).toEqual([2, 4]);
+    expect(await leafCount(t)).toBe(6);
   });
 
   it('respects maxLeaves and continues with the rest', async () => {
     const t = getDb();
     const chain = new FakeChain();
     await seedEvents(t, [5]);
-    const w = worker(t, chain, { maxLeaves: 2 });
+    const w = worker(t, chain, { maxLeaves: 4 });
     for (let i = 0; i < 6; i++) await w.tick();
-    expect((await t.ctx.anchorStore.findRecent(10)).map((a) => a.leafCount).sort()).toEqual([1, 2, 2]);
-    expect(await leafCount(t)).toBe(5);
+    expect((await t.ctx.anchorStore.findRecent(10)).map((a) => a.leafCount).sort()).toEqual([2, 4, 4]);
+    expect(await leafCount(t)).toBe(10);
   });
 
   it('survives an RPC failure on submit: retries the SAME batch, no duplicate', async () => {
@@ -144,9 +146,7 @@ describe('AnchorWorker', () => {
     const t = getDb();
     const chain = new FakeChain();
     const tenant = await createTenant(t);
-    const admin = await createActor(t, tenant, 'ADMIN');
-    const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
+    const { batch } = await harvestedLot(t, await createActor(t, tenant, 'FARMER'), await createActor(t, tenant, 'PROCESSOR'));
 
     expect((await t.ctx.traceService.verifyPublic(batch.id)).events[0].anchor).toBeUndefined();
     const w = worker(t, chain);

@@ -8,6 +8,7 @@ import { toEventData, toLocalInput } from '../domain/catalog'
 import { apiErrorMessage } from '../lib/apiError'
 import { recallLocation, rememberLocation } from '../lib/lastLocation'
 import StageFieldsInput, { StageValues } from '../components/StageFieldsInput'
+import DemoFillButton from '../components/DemoFillButton'
 import HandoffSelect from '../components/HandoffSelect'
 import OccurredAtInput, { isLate, occurredAtToIso } from '../components/OccurredAtInput'
 import Button from '../components/ui/Button'
@@ -17,11 +18,11 @@ import { SkeletonCardList } from '../components/ui/Skeleton'
 
 /** Mirrors backend LineageService.KIND_ROLES — the server decides. */
 const KIND_ROLES: Record<TransformationKind, Actor['role'][]> = {
-  MERGE: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR', 'ADMIN'],
-  SPLIT: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR', 'ADMIN'],
-  TRANSFORM: ['PROCESSOR', 'ADMIN'],
-  REWORK: ['PROCESSOR', 'ADMIN'],
-  DOWNGRADE: ['PROCESSOR', 'INSPECTOR', 'ADMIN'],
+  MERGE: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR'],
+  SPLIT: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR'],
+  TRANSFORM: ['PROCESSOR'],
+  REWORK: ['PROCESSOR'],
+  DOWNGRADE: ['PROCESSOR', 'INSPECTOR'],
 }
 
 const KIND_INFO: Record<TransformationKind, { icon: typeof Combine; hint: string }> = {
@@ -94,7 +95,7 @@ export default function TransformLots() {
     if (!rules || !actor || chosen.length === 0) return []
     const at = Math.max(...chosen.map((l) => rules.position(l.currentStage)))
     if (kind === 'DOWNGRADE') return first?.currentStage ? [first.currentStage] : []
-    const can = (s: string) => actor.role === 'ADMIN' || rules.steps.find((x) => x.stage === s)?.roles.includes(actor.role)
+    const can = (s: string) => rules.steps.find((x) => x.stage === s)?.roles.includes(actor.role)
     if (kind === 'REWORK') {
       return rules.steps.filter((s) => s.position < at && rules.kind(s.stage) !== 'INSPECTION' && can(s.stage)).map((s) => s.stage)
     }
@@ -141,7 +142,7 @@ export default function TransformLots() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, first?.id, chosen.length, selected])
 
-  if (actor && allowedKinds.length === 0) return <Navigate to="/tasks" replace />
+  if (actor && allowedKinds.length === 0) return <Navigate to={actor.role === 'ADMIN' ? '/dashboard' : '/tasks'} replace />
 
   const toggle = (lot: Batch) => {
     setError('')
@@ -403,6 +404,18 @@ export default function TransformLots() {
                   <input id="location" value={location} onChange={(e) => setLocation(e.target.value)} required maxLength={200} className={inputClass} placeholder="VD: Nhà máy Bảo Lộc" />
                 </div>
               </div>
+              {stage && (
+                <div className="flex justify-end -mb-2">
+                  <DemoFillButton
+                    stage={stage}
+                    fields={fields}
+                    onFill={(v, loc) => {
+                      setValues(v)
+                      setLocation(loc)
+                    }}
+                  />
+                </div>
+              )}
               {stage && <StageFieldsInput fields={fields} values={values} onChange={setValues} />}
               <OccurredAtInput value={occurredAt} onChange={setOccurredAt} lateReason={lateReason} onLateReasonChange={setLateReason} maxBackdateDays={settings.maxBackdateDays} />
               {stage && (
@@ -412,7 +425,7 @@ export default function TransformLots() {
                   actors={actors}
                   value={assignNextTo}
                   onChange={setAssignNextTo}
-                  isAdmin={actor?.role === 'ADMIN'}
+                  isAdmin={false}
                   required={false}
                   excludeId={actor?.id}
                 />

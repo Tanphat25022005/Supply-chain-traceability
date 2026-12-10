@@ -39,14 +39,14 @@ export interface LineageRepos {
   custodyRepo: PostgresCustodyRepo;
 }
 
-/** Roles that may perform each kind of transformation (ADMIN always may). */
+/** Roles that may perform each kind of transformation. ADMIN handles no goods, so it is in none. */
 const KIND_ROLES: Record<TransformationKind, Actor['role'][]> = {
-  MERGE: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR', 'ADMIN'],
-  SPLIT: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR', 'ADMIN'],
-  TRANSFORM: ['PROCESSOR', 'ADMIN'],
+  MERGE: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR'],
+  SPLIT: ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR'],
+  TRANSFORM: ['PROCESSOR'],
   // The two remedies after a failed inspection (docs/SPEC_PHASE1_5.md §0.3).
-  REWORK: ['PROCESSOR', 'ADMIN'],
-  DOWNGRADE: ['PROCESSOR', 'INSPECTOR', 'ADMIN'],
+  REWORK: ['PROCESSOR'],
+  DOWNGRADE: ['PROCESSOR', 'INSPECTOR'],
 };
 
 /** Rounding slack so 100.0000001 kg out of 100 kg isn't an alarm. */
@@ -283,7 +283,7 @@ export class LineageService {
     if (!lot.productTypeId || !lot.unitFactor) {
       throw new ConflictError(`Lot ${lot.productName} is not linked to the product catalog yet — an admin must map it first`);
     }
-    if (actor.role !== 'ADMIN' && lot.assignedToActorId && lot.assignedToActorId !== actor.id) {
+    if (lot.assignedToActorId && lot.assignedToActorId !== actor.id) {
       throw new ForbiddenError('This batch has not been handed off to you yet');
     }
 

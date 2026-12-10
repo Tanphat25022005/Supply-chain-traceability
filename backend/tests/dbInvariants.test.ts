@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { GENESIS_HASH } from '../src/ledger/hashChain';
-import { asAttacker, createActor, createTenant, sampleBatch, TestDb, useTestDatabase } from './helpers/testDb';
+import { asAttacker, createActor, createTenant, harvestedLot, sampleBatch, TestDb, useTestDatabase } from './helpers/testDb';
 
 /**
  * These tests talk to Postgres directly as the application role
@@ -13,9 +13,10 @@ async function seedBatchWithEvent(t: TestDb) {
   const tenant = await createTenant(t);
   const farmer = await createActor(t, tenant, 'FARMER');
   const admin = await createActor(t, tenant, 'ADMIN');
-  const batch = await t.ctx.supplyChainService.createBatch(farmer, sampleBatch);
-  const event = await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-  return { tenant, farmer, admin, batch, event };
+  const { batch } = await harvestedLot(t, farmer, await createActor(t, tenant, 'PROCESSOR'));
+  // HARVEST + TRANSFER_OUT: `event` is the recorded head, `nextSeq` the sequence the next one must take.
+  const events = (await t.ctx.traceService.verifyPublic(batch.id)).events;
+  return { tenant, farmer, admin, batch, event: events[events.length - 1], nextSeq: events.length };
 }
 
 describe('row-level security', () => {
@@ -37,7 +38,8 @@ describe('row-level security', () => {
     expect(seenByA.rows.map((r) => r.id)).toEqual([a.batch.id]);
 
     const eventsSeenByB = await t.db.withTenant(b.tenant.id, () => t.db.query<{ id: string }>('SELECT id FROM trace_events'));
-    expect(eventsSeenByB.rows.map((r) => r.id)).toEqual([b.event.id]);
+    const bEvents = (await t.ctx.traceService.verifyPublic(b.batch.id)).events.map((e) => e.id);
+    expect(eventsSeenByB.rows.map((r) => r.id).sort()).toEqual([...bEvents].sort());
   });
 
   it("rejects writing a row into another tenant (WITH CHECK)", async () => {
@@ -140,25 +142,28 @@ describe('chain linkage enforced at INSERT', () => {
 
   it('rejects an event that does not extend the recorded head (fork / replay)', async () => {
     const t = getDb();
-    const { tenant, admin, batch, event } = await seedBatchWithEvent(t);
+    const { tenant, admin, batch, event, nextSeq } = await seedBatchWithEvent(t);
     // Re-using sequence 0 / genesis → a fork of the existing first event.
-    await expect(insertEvent(t, tenant.id, batch.id, admin.id, 0, GENESIS_HASH)).rejects.toThrow(/expected sequence_number 1/);
+    await expect(insertEvent(t, tenant.id, batch.id, admin.id, 0, GENESIS_HASH)).rejects.toThrow(
+      new RegExp(`expected sequence_number ${nextSeq}`),
+    );
     // Right sequence, wrong predecessor.
-    await expect(insertEvent(t, tenant.id, batch.id, admin.id, 1, 'f'.repeat(64))).rejects.toThrow(/prev_hash does not match/);
+    await expect(insertEvent(t, tenant.id, batch.id, admin.id, nextSeq, 'f'.repeat(64))).rejects.toThrow(/prev_hash does not match/);
     // Correct extension is accepted and advances the head.
-    await insertEvent(t, tenant.id, batch.id, admin.id, 1, event.hash);
+    await insertEvent(t, tenant.id, batch.id, admin.id, nextSeq, event.hash);
     const head = await t.db.withTenant(tenant.id, () =>
       t.db.query<{ head_hash: string; event_count: number }>('SELECT head_hash, event_count FROM batches WHERE id = $1', [batch.id]),
     );
-    expect(head.rows[0]).toEqual({ head_hash: 'e'.repeat(64), event_count: 2 });
+    expect(head.rows[0]).toEqual({ head_hash: 'e'.repeat(64), event_count: nextSeq + 1 });
   });
 
   it('rejects any event on a recalled batch, and a recall can never be undone', async () => {
     const t = getDb();
-    const { tenant, admin, batch, event } = await seedBatchWithEvent(t);
+    const { tenant, admin, batch } = await seedBatchWithEvent(t);
     await t.ctx.supplyChainService.recallBatch(admin, batch.id, 'contaminated');
+    const events = (await t.ctx.traceService.verifyPublic(batch.id)).events;
 
-    await expect(insertEvent(t, tenant.id, batch.id, admin.id, 1, event.hash)).rejects.toThrow(/recalled/);
+    await expect(insertEvent(t, tenant.id, batch.id, admin.id, events.length, events[events.length - 1].hash)).rejects.toThrow(/recalled/);
     await expect(
       t.db.withTenant(tenant.id, () => t.db.query("UPDATE batches SET status = 'ACTIVE' WHERE id = $1", [batch.id])),
     ).rejects.toThrow(/status cannot change from RECALLED to ACTIVE/);

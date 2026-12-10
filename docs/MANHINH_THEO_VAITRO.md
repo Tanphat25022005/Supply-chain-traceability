@@ -9,9 +9,9 @@
 /dashboard       ← Việc đang chờ bạn · Cần chú ý · Tất cả lô hàng
     ├── /tasks            ← Việc cần làm (hộp việc — lối vào duy nhất để xử lý lô)
     │     └── /record?batchId=…  ← Xử lý lô: form đúng khâu tiếp theo
-    ├── /batches/new      ← Tạo lô + ghi thu hoạch (Nông dân, Quản trị viên)
+    ├── /batches/new      ← Tạo lô + ghi thu hoạch (Nông dân)
     ├── /batch/:id        ← Chi tiết, tiến độ, timeline, xuất báo cáo, thu hồi
-    ├── /lots/transform   ← Gộp / tách / chế biến lô (Nhà chế biến, Nhà phân phối, Quản trị viên)
+    ├── /lots/transform   ← Gộp / tách / chế biến lô (Thương lái, Nhà chế biến, Kho, Xuất khẩu, Nhà phân phối)
     ├── /plots            ← Vùng trồng: bản đồ, nhập GeoJSON/KML, thêm điểm < 4 ha
     └── /actors           ← Đối tác; Quản trị viên mời thành viên tại đây
 /provenance/:id  ← Công khai, không cần đăng nhập (QR)
@@ -19,6 +19,21 @@
 ```
 
 ---
+
+## Quyền của Quản trị viên
+
+Quản trị viên điều hành không gian làm việc nhưng **không giữ hàng**:
+
+| Được làm | Không được làm |
+|----------|----------------|
+| Mời thành viên, đổi vai trò, khoá tài khoản | Tạo lô, ghi bất kỳ khâu nào |
+| Danh mục, dữ liệu tham chiếu | Gộp / tách / chế biến / chế biến lại / hạ loại |
+| Xem mọi lô, báo cáo, nhật ký kiểm toán | Thao tác trên lô người khác đang giữ |
+| Đóng cảnh báo (có lý do, không đóng cảnh báo trên sự kiện mình ghi) | Nhận hàng, từ chối hoặc huỷ bàn giao thay người khác; làm người nhận bàn giao |
+| Tạm giữ, giải phóng, thu hồi, huỷ lô có biên bản | Gửi link xác nhận nhập khẩu (chỉ bên xuất khẩu) |
+| Đăng ký vùng trồng thay nông dân | Có hàng đợi "Việc cần làm" |
+
+Dữ liệu thiếu do chính người làm khâu đó ghi bù (ghi muộn phải có lý do và bị gắn cảnh báo "Ghi muộn").
 
 ## 1. Đăng ký `/register`
 
@@ -45,7 +60,7 @@ Không ai tự chọn vai trò.
 
 | Element                 | Chi tiết |
 |-------------------------|----------|
-| Nút chính               | Nông dân/Quản trị viên: "+ Lô hàng mới". Vai trò khác: "Việc cần làm (n)" |
+| Nút chính               | Nông dân: "+ Lô hàng mới". Vai trò giữ hàng khác: "Việc cần làm (n)". Quản trị viên không có hai nút này |
 | Đang chờ bạn xử lý      | Tối đa 3 lô kế tiếp của bạn, bấm vào là tới form xử lý (không hiện cho Quản trị viên) |
 | Cần chú ý               | Quản trị viên + Kiểm định viên: lô đứng yên ≥ 3 ngày, số cảnh báo chưa xử lý |
 | Thẻ số liệu             | Đang lưu thông · Chờ quá 3 ngày · Cảnh báo chưa xử lý · Đã thu hồi |
@@ -65,7 +80,7 @@ Các lô đã được bàn giao cho bạn, chờ lâu nhất lên đầu. Mỗi
 | Element            | Chi tiết |
 |--------------------|----------|
 | Thẻ lô             | Sản phẩm, số lượng, "khâu hiện tại → khâu tiếp theo" |
-| Khâu               | Tự xác định (khâu kế tiếp). Quản trị viên có thể chọn khâu khác để bổ sung dữ liệu, kèm cảnh báo |
+| Khâu               | Tự xác định (khâu kế tiếp mà vai trò của bạn được ghi). Quản trị viên không ghi khâu nào |
 | Trường theo khâu   | Xem bảng dưới; trường có icon 🌐 sẽ hiện trên trang công khai |
 | Địa điểm           | Tự điền: vùng trồng (thu hoạch) hoặc nơi bạn ghi lần trước cho khâu này |
 | Ghi chú            | Chỉ nội bộ |
@@ -86,7 +101,7 @@ Các lô đã được bàn giao cho bạn, chờ lâu nhất lên đầu. Mỗi
 
 ## 6. Lô hàng mới `/batches/new`
 
-Nông dân, Quản trị viên. Một form: tên sản phẩm, loại (danh sách cố định), số lượng + đơn vị, vùng trồng (dùng làm xuất xứ và địa điểm thu hoạch), các trường thu hoạch, bàn giao cho nhà chế biến.
+Chỉ Nông dân. Một form: tên sản phẩm, loại (danh sách cố định), số lượng + đơn vị, vùng trồng (dùng làm xuất xứ và địa điểm thu hoạch), các trường thu hoạch, bàn giao cho nhà chế biến.
 
 ---
 

@@ -271,6 +271,12 @@ export default function Provenance() {
               <TriangleAlert className="w-3.5 h-3.5" /> Có bước ghi nhận sai quy trình đang được xem xét.
             </p>
           )}
+          {data.isValid && !data.hasAnomalies && (data.anomalySummary?.resolved ?? 0) > 0 && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 flex items-center gap-1.5">
+              <TriangleAlert className="w-3.5 h-3.5" /> Có {data.anomalySummary!.resolved} cảnh báo, đã được giải trình (lời giải trình nằm trong chuỗi
+              băm).
+            </p>
+          )}
           <Link to={`/verify?batch=${batch.id}`} className="text-xs text-brand-600 dark:text-brand-400 hover:underline mt-2 inline-block">
             Tự kiểm chứng kỹ thuật →
           </Link>

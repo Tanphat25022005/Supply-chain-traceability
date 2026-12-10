@@ -1,7 +1,20 @@
 import { validateEventData } from '../src/domain/fieldSchema';
 import { genericRetailRules } from '../src/domain/workflow';
 import { ForbiddenError, NotFoundError, ValidationError } from '../src/errors';
-import { acceptHandOver, asAttacker, coffeeCherry, createActor, createTenant, sampleBatch, STAGE_DATA, step, TestDb, useTestDatabase } from './helpers/testDb';
+import { createContext } from '../src/bootstrap';
+import {
+  acceptHandOver,
+  asAttacker,
+  coffeeCherry,
+  createActor,
+  createTenant,
+  receiptTokenFromMail,
+  sampleBatch,
+  STAGE_DATA,
+  step,
+  TestDb,
+  useTestDatabase,
+} from './helpers/testDb';
 
 /** docs/SPEC_PHASE1_5.md §1–§4 — catalog, field schemas, reference data, workflow templates. */
 const getDb = useTestDatabase();
@@ -216,13 +229,14 @@ describe('reference data with sources and tenant overrides (§3)', () => {
 });
 
 describe('workflow templates (§4)', () => {
-  it('a required step cannot be skipped — not even by an admin; an optional one only raises a LOW alert', async () => {
+  it('a required step cannot be skipped — not even by a holder allowed to do a later one; an optional one only raises a LOW alert', async () => {
     const t = getDb();
     const p = await people(t);
     const lot = await p.svc.createBatch(p.farmer, coffeeCherry);
     await step(t, p.farmer, lot.id, 'HARVEST', { data: { variety: 'ROBUSTA' }, assignNextTo: p.processor });
-    await expect(p.svc.recordEvent(p.admin, { batchId: lot.id, stage: 'QUALITY_CHECK', location: 'x', data: { result: 'PASS', moisture: 12 } })).rejects.toThrow(
-      /Required stage PROCESSING must be recorded before QUALITY_CHECK/,
+    // The mill may store goods too, but not before it has processed them.
+    await expect(p.svc.recordEvent(p.processor, { batchId: lot.id, stage: 'WAREHOUSING', location: 'x', data: STAGE_DATA.WAREHOUSING })).rejects.toThrow(
+      /Required stage PROCESSING must be recorded before WAREHOUSING/,
     );
     // COLLECTION is optional: straight to the mill is allowed, noted LOW.
     await step(t, p.processor, lot.id, 'PROCESSING', { data: { method: 'DRY' }, assignNextTo: p.inspector });
@@ -246,7 +260,7 @@ describe('workflow templates (§4)', () => {
     await step(t, p.exporter, lot.id, 'EXPORT');
     expect(await p.svc.getBatch(p.admin, lot.id)).toMatchObject({ currentStage: 'EXPORT', assignedToActorId: p.exporter.id, status: 'ACTIVE' });
     // A stage from another workflow is refused, by the service and by the database.
-    await expect(p.svc.recordEvent(p.admin, { batchId: lot.id, stage: 'RETAIL', location: 'x', data: STAGE_DATA.RETAIL })).rejects.toThrow(
+    await expect(p.svc.recordEvent(p.exporter, { batchId: lot.id, stage: 'RETAIL', location: 'x', data: STAGE_DATA.RETAIL })).rejects.toThrow(
       /not part of this lot's workflow/,
     );
   });
@@ -285,31 +299,134 @@ describe('the foreign buyer confirms receipt by link (§4)', () => {
     return { p, lot };
   }
 
+  const BUYER = 'receiving@hamburg-coffee.example';
+
   it('only after EXPORT; the importer cannot sign in; the receipt closes the chain and is checked against what shipped', async () => {
     const t = getDb();
     const { p, lot } = await exported(t);
     await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
-    await expect(p.svc.createReceiptLink(p.exporter, lot.id, 'Hamburg GmbH', 30)).rejects.toThrow(/not been exported/);
+    const dto = { importerName: 'Hamburg Coffee Imports GmbH', email: BUYER, days: 30 };
+    await expect(p.svc.sendReceiptLink(p.exporter, lot.id, dto)).rejects.toThrow(/not been exported/);
     await step(t, p.exporter, lot.id, 'EXPORT');
-    await expect(p.svc.createReceiptLink(p.farmer, lot.id, 'Hamburg GmbH', 30)).rejects.toThrow(ForbiddenError);
-    const link = await p.svc.createReceiptLink(p.exporter, lot.id, 'Hamburg Coffee Imports GmbH', 30);
+    await expect(p.svc.sendReceiptLink(p.farmer, lot.id, dto)).rejects.toThrow(ForbiddenError);
+    const sent = await p.svc.sendReceiptLink(p.exporter, lot.id, dto);
+    const token = receiptTokenFromMail(t, BUYER);
 
-    const info = await p.svc.receiptInfo(lot.id, link.token);
+    const info = await p.svc.receiptInfo(lot.id, token);
     expect(info).toMatchObject({ productName: lot.productName, quantity: 600, importer: 'Hamburg Coffee Imports GmbH', alreadyReceived: false });
     expect(info.exportData).toMatchObject({ billOfLading: 'BL-1' });
     await expect(p.svc.receiptInfo(lot.id, 'forged')).rejects.toThrow(/invalid or has expired/);
 
-    await expect(p.svc.recordImportReceipt(lot.id, link.token, { receivedQuantity: 700, condition: 'GOOD', location: 'Hamburg' })).rejects.toThrow(
+    await expect(p.svc.recordImportReceipt(lot.id, token, { receivedQuantity: 700, condition: 'GOOD', location: 'Hamburg' })).rejects.toThrow(
       /More was received than was shipped/,
     );
-    const receipt = await p.svc.recordImportReceipt(lot.id, link.token, { receivedQuantity: 594, condition: 'GOOD', location: 'Hamburg' });
-    expect(receipt).toMatchObject({ stage: 'IMPORT_RECEIPT', actorId: link.importerActorId, hashVersion: 4 });
+    const receipt = await p.svc.recordImportReceipt(lot.id, token, { receivedQuantity: 594, condition: 'GOOD', location: 'Hamburg' });
+    expect(receipt).toMatchObject({ stage: 'IMPORT_RECEIPT', actorId: sent.importerActorId, hashVersion: 4 });
+    expect(receipt.data).toMatchObject({ buyerEmailDomain: 'hamburg-coffee.example', receiptInvitationId: sent.id });
     expect(await p.svc.getBatch(p.admin, lot.id)).toMatchObject({ currentStage: 'IMPORT_RECEIPT', lostQuantity: 6 });
-    await expect(p.svc.recordImportReceipt(lot.id, link.token, { receivedQuantity: 1, condition: 'GOOD', location: 'x' })).rejects.toThrow(
+    await expect(p.svc.recordImportReceipt(lot.id, token, { receivedQuantity: 1, condition: 'GOOD', location: 'x' })).rejects.toThrow(
       /already been confirmed/,
     );
+    // A spent link still shows what was confirmed, but confirms nothing more.
+    expect(await p.svc.receiptInfo(lot.id, token)).toMatchObject({ alreadyReceived: true });
     // The importer account exists for attribution only.
-    await expect(t.ctx.authService.login({ email: `importer-${link.importerActorId}@receipt.tracechain.local`, password: '!' })).rejects.toThrow();
+    await expect(t.ctx.authService.login({ email: `importer-${sent.importerActorId}@receipt.tracechain.local`, password: '!' })).rejects.toThrow();
+  });
+
+  it('mails the link to the buyer and never hands the token to the exporter', async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    const sent = await p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'Hamburg GmbH', email: BUYER, days: 30 });
+
+    expect(sent).toMatchObject({ sentTo: 'r***@hamburg-coffee.example', status: 'OPEN' });
+    expect(JSON.stringify(sent)).not.toMatch(/token/i);
+    expect(t.mailer.outbox).toHaveLength(1);
+    const token = receiptTokenFromMail(t, BUYER);
+    expect(t.mailer.outbox[0].text).toContain(`https://trace.test/receipt?batch=${lot.id}&token=`);
+    expect(JSON.stringify(sent)).not.toContain(token);
+    expect(JSON.stringify(await p.svc.listReceiptLinks(p.exporter, lot.id))).not.toContain(token);
+    // Only the digest is stored.
+    const stored = await t.ownerPool.query('SELECT token_hash FROM receipt_invitations WHERE id = $1', [sent.id]);
+    expect(stored.rows[0].token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored.rows[0].token_hash).not.toBe(token);
+  });
+
+  it('refuses a malformed address or one belonging to the workspace itself', async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    for (const email of ['not-an-address', 'a@b.com, other@evil.com', '"x@evil.com"@buyer.com', 'Buyer <x@evil.com>']) {
+      await expect(p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'GmbH', email, days: 30 })).rejects.toThrow(ValidationError);
+    }
+    await expect(p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'GmbH', email: p.exporter.email, days: 30 })).rejects.toThrow(
+      /member of this workspace/,
+    );
+    expect(t.mailer.outbox).toHaveLength(0);
+  });
+
+  it('resending revokes the old link; a revoked or re-sent link no longer opens', async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    const first = await p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'Hamburg GmbH', email: BUYER, days: 30 });
+    const oldToken = receiptTokenFromMail(t, BUYER);
+
+    const second = await p.svc.resendReceiptLink(p.exporter, lot.id, first.id, 10);
+    const newToken = receiptTokenFromMail(t, BUYER);
+    expect(newToken).not.toBe(oldToken);
+    expect(second.importerActorId).toBe(first.importerActorId);
+    await expect(p.svc.receiptInfo(lot.id, oldToken)).rejects.toThrow(/invalid or has expired/);
+    await expect(p.svc.receiptInfo(lot.id, newToken)).resolves.toMatchObject({ importer: 'Hamburg GmbH' });
+    expect((await p.svc.listReceiptLinks(p.exporter, lot.id)).map((l) => l.status)).toEqual(['OPEN', 'REVOKED']);
+
+    await p.svc.revokeReceiptLink(p.exporter, lot.id, second.id);
+    await expect(p.svc.recordImportReceipt(lot.id, newToken, { receivedQuantity: 600, condition: 'GOOD', location: 'Hamburg' })).rejects.toThrow(
+      /invalid or has expired/,
+    );
+    await expect(p.svc.revokeReceiptLink(p.exporter, lot.id, second.id)).rejects.toThrow(/no longer open/);
+  });
+
+  it('an expired link is refused', async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    const sent = await p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'Hamburg GmbH', email: BUYER, days: 1 });
+    const token = receiptTokenFromMail(t, BUYER);
+    await asAttacker(
+      t,
+      "UPDATE receipt_invitations SET created_at = now() - interval '3 days', expires_at = now() - interval '1 day' WHERE id = $1",
+      [sent.id],
+    );
+    await expect(p.svc.receiptInfo(lot.id, token)).rejects.toThrow(/invalid or has expired/);
+    expect((await p.svc.listReceiptLinks(p.exporter, lot.id))[0].status).toBe('EXPIRED');
+  });
+
+  it("flags a confirmation from the workspace's own email domain", async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    // Test actors' addresses are @test.local — a "buyer" on that domain is the exporter's own side.
+    await p.svc.sendReceiptLink(p.exporter, lot.id, { importerName: 'Hamburg GmbH', email: 'buyer@test.local', days: 30 });
+    await p.svc.recordImportReceipt(lot.id, receiptTokenFromMail(t, 'buyer@test.local'), { receivedQuantity: 600, condition: 'GOOD', location: 'x' });
+    const anomalies = await t.ctx.adminService.listAnomalies(p.admin, { page: 1, pageSize: 20 });
+    expect(anomalies.items.map((a) => a.type)).toContain('RECEIPT_EMAIL_MATCHES_TENANT');
+  });
+
+  it('cannot send links when the server has no mail delivery', async () => {
+    const t = getDb();
+    const { p, lot } = await exported(t);
+    await step(t, p.exporter, lot.id, 'CONTAINER_STUFFING');
+    await step(t, p.exporter, lot.id, 'EXPORT');
+    const noMail = createContext(t.db, { jwtSecret: 'x' });
+    await expect(
+      noMail.supplyChainService.sendReceiptLink(p.exporter, lot.id, { importerName: 'GmbH', email: BUYER, days: 30 }),
+    ).rejects.toThrow(/not configured/);
   });
 });
 

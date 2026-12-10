@@ -4,6 +4,7 @@ import { canonicalize } from '../src/ledger/canonicalJson';
 import jwt from 'jsonwebtoken';
 import { computeEventHashV1, GENESIS_HASH, hashOfDisclosure } from '../src/ledger/hashChain';
 import {
+  acceptHandOver,
   asAttacker,
   coffeeCherry,
   createActor,
@@ -23,13 +24,13 @@ async function batchWithTwoEvents(t: TestDb) {
   const tenant = await createTenant(t);
   const farmer = await createActor(t, tenant, 'FARMER');
   const processor = await createActor(t, tenant, 'PROCESSOR');
-  const admin = await createActor(t, tenant, 'ADMIN');
+  const inspector = await createActor(t, tenant, 'INSPECTOR');
   const svc = t.ctx.supplyChainService;
   const batch = await svc.createBatch(farmer, sampleBatch);
   // Two stage records, each handed over and confirmed: six ledger events.
   await step(t, farmer, batch.id, 'HARVEST', { assignNextTo: processor, location: 'x' });
-  await step(t, processor, batch.id, 'PROCESSING', { assignNextTo: admin, location: 'y' });
-  return { tenant, farmer, processor, admin, batch };
+  await step(t, processor, batch.id, 'PROCESSING', { assignNextTo: inspector, location: 'y' });
+  return { tenant, farmer, processor, inspector, batch };
 }
 
 describe('TraceService', () => {
@@ -82,11 +83,13 @@ describe('TraceService', () => {
   it('surfaces anomalies detected across the batch history', async () => {
     const t = getDb();
     const tenant = await createTenant(t);
-    const admin = await createActor(t, tenant, 'ADMIN');
-    const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-    await step(t, admin, batch.id, 'HARVEST');
-    await step(t, admin, batch.id, 'PACKAGING');
-    const result = await t.ctx.traceService.trace(batch.id, 'forward', admin);
+    const farmer = await createActor(t, tenant, 'FARMER');
+    const processor = await createActor(t, tenant, 'PROCESSOR');
+    const batch = await t.ctx.supplyChainService.createBatch(farmer, sampleBatch);
+    await step(t, farmer, batch.id, 'HARVEST', { assignNextTo: processor });
+    // Packed straight after harvest: processing and the inspection are skipped.
+    await step(t, processor, batch.id, 'PACKAGING', { assignNextTo: await createActor(t, tenant, 'DISTRIBUTOR') });
+    const result = await t.ctx.traceService.trace(batch.id, 'forward', farmer);
     expect(result.anomalies.some((a) => a.type === 'STAGE_SKIPPED')).toBe(true);
   });
 
@@ -224,13 +227,16 @@ describe('TraceService', () => {
       [uuidv4(), batch.id, tenant.id, farmer.id, legacy.timestamp, legacyHash, GENESIS_HASH],
     );
     // ...and the current format continues the same chain.
-    const admin = await createActor(t, tenant, 'ADMIN');
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'PROCESSING', location: 'v4', data: STAGE_DATA.PROCESSING });
+    // The farmer hands the lot to the mill, which records the next step.
+    const processor = await createActor(t, tenant, 'PROCESSOR');
+    await t.ctx.supplyChainService.handOff(farmer, batch.id, processor.id);
+    await acceptHandOver(t, processor, batch.id);
+    await t.ctx.supplyChainService.recordEvent(processor, { batchId: batch.id, stage: 'PROCESSING', location: 'v4', data: STAGE_DATA.PROCESSING });
 
-    const { token } = await t.ctx.traceService.createVerificationLink(admin, batch.id, 1);
+    const { token } = await t.ctx.traceService.createVerificationLink(farmer, batch.id, 1);
     const result = await t.ctx.traceService.verifyPublic(batch.id, token);
     expect(result.serverCheck.valid).toBe(true);
-    expect(result.events.map((e) => e.hashVersion)).toEqual([1, 4]);
+    expect(result.events.map((e) => e.hashVersion)).toEqual([1, 4, 4, 4]);
     // Publicly, the v1 event carries no content at all — only its hash and link.
     const pub = await t.ctx.traceService.verifyPublic(batch.id);
     expect(pub.events[0]).not.toHaveProperty('disclosure');

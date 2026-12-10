@@ -3,7 +3,7 @@ import { Address, Hex } from 'viem';
 import { AnchorWorker } from '../src/anchor/anchorWorker';
 import { ViemAnchorChain } from '../src/anchor/chain';
 import { verifyInclusion } from '../src/ledger/merkle';
-import { createActor, createTenant, sampleBatch, useTestDatabase } from './helpers/testDb';
+import { createActor, createTenant, harvestedLot, useTestDatabase } from './helpers/testDb';
 
 /**
  * Against a REAL EVM node with TraceAnchor deployed — runs only when
@@ -43,9 +43,8 @@ describeIfChain('ViemAnchorChain + TraceAnchor (live node)', () => {
   it('worker anchors real events end to end', async () => {
     const t = getDb();
     const tenant = await createTenant(t);
-    const admin = await createActor(t, tenant, 'ADMIN');
-    const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
+    // ADMIN records no step: a real farmer harvests and hands the lot on.
+    const { batch } = await harvestedLot(t, await createActor(t, tenant, 'FARMER'), await createActor(t, tenant, 'PROCESSOR'));
 
     const w = new AnchorWorker(t.ctx.anchorStore, chain(), { maxLeaves: 100, confirmations: 1, receiptTimeoutMs: 30_000, resubmitAfterMs: 60_000 });
     expect(await w.tick()).toMatchObject({ action: 'submitted' });

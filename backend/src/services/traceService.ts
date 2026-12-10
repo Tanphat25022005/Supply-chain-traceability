@@ -60,6 +60,8 @@ const CUSTODY_PUBLIC_KEYS: Partial<Record<EventKind, string[]>> = {
   HOLD: ['reason'],
   RELEASE: ['reason'],
   DISPOSE: ['method', 'recordNo'],
+  // That an alert was closed, and how, is public; the written reason opens only with a verification link.
+  ANOMALY_RESOLVED: ['anomalyType', 'resolution'],
 };
 
 function pick(data: Record<string, unknown>, keys: string[]): PublicJourneyStep['details'] {
@@ -259,6 +261,11 @@ export class TraceService {
         stageCount: new Set(events.filter((e) => isStageEvent(e.kind)).map((e) => e.stage)).size,
         isValid: valid,
         hasAnomalies: anomalies.some((a) => !a.resolved),
+        anomalySummary: {
+          total: anomalies.length,
+          open: anomalies.filter((a) => !a.resolved).length,
+          resolved: anomalies.filter((a) => a.resolved).length,
+        },
         journey,
         origins: await this.publicOrigins(batch),
         recalledInputs: await this.recalledInputs(batch),

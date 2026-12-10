@@ -87,11 +87,16 @@ describe('SupplyChainService', () => {
     );
   });
 
-  it('lets ADMIN record an event on any batch of its tenant regardless of assignment', async () => {
+  it('ADMIN handles no goods: it starts no lot, records no step and takes no hand-over', async () => {
     const { farmer, admin, svc } = await setup(getDb());
+    await expect(svc.createBatch(admin, sampleBatch)).rejects.toThrow(ForbiddenError);
     const batch = await svc.createBatch(farmer, sampleBatch);
-    const event = await svc.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-    expect(event.actorId).toBe(admin.id);
+    await expect(svc.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' })).rejects.toThrow(ForbiddenError);
+    await expect(svc.recordEvent(farmer, { batchId: batch.id, stage: 'HARVEST', location: 'x', assignNextTo: admin.id })).rejects.toThrow(
+      /ADMIN does not take custody/,
+    );
+    await expect(svc.handOff(farmer, batch.id, admin.id)).rejects.toThrow(/ADMIN does not take custody/);
+    expect(await svc.getBatch(admin, batch.id)).toMatchObject({ eventCount: 0, assignedToActorId: farmer.id });
   });
 
   it('requires assignNextTo for a non-ADMIN actor advancing to a non-terminal stage', async () => {
@@ -142,9 +147,12 @@ describe('SupplyChainService', () => {
 
   it('clears the assignment once the terminal RETAIL stage is recorded — chain complete', async () => {
     const t = getDb();
-    const { retailer, admin, svc } = await setup(t);
-    const batch = await svc.createBatch(admin, sampleBatch);
-    await step(t, admin, batch.id, 'DISTRIBUTION', { assignNextTo: retailer });
+    const { tenant, farmer, processor, retailer, admin, svc } = await setup(t);
+    const distributor = await createActor(t, tenant, 'DISTRIBUTOR');
+    const batch = await svc.createBatch(farmer, sampleBatch);
+    await step(t, farmer, batch.id, 'HARVEST', { assignNextTo: processor });
+    await step(t, processor, batch.id, 'PACKAGING', { assignNextTo: distributor });
+    await step(t, distributor, batch.id, 'DISTRIBUTION', { assignNextTo: retailer });
     await step(t, retailer, batch.id, 'RETAIL');
     expect((await svc.getBatch(admin, batch.id)).assignedToActorId).toBeUndefined();
   });
@@ -217,9 +225,9 @@ describe('SupplyChainService', () => {
 
   it('lists the work queue: lots I hold, or unclaimed ones whose next step is mine; hand-overs wait in the inbox', async () => {
     const t = getDb();
-    const { farmer, processor, admin, svc } = await setup(t);
+    const { tenant, farmer, processor, admin, svc } = await setup(t);
     const mine = await svc.createBatch(farmer, { ...sampleBatch, productName: 'mine' });
-    await svc.createBatch(admin, { ...sampleBatch, productName: 'admins' }); // held by admin
+    await svc.createBatch(await createActor(t, tenant, 'FARMER'), { ...sampleBatch, productName: 'theirs' }); // held by another farmer
     const handed = await svc.createBatch(farmer, { ...sampleBatch, productName: 'handed' });
     await svc.recordEvent(farmer, { batchId: handed.id, stage: 'HARVEST', location: 'x', assignNextTo: processor.id });
 
@@ -230,7 +238,8 @@ describe('SupplyChainService', () => {
 
     await acceptHandOver(t, processor, handed.id);
     expect((await svc.listPendingForActor(processor)).map((b) => b.id)).toEqual([handed.id]);
-    expect((await svc.listPendingForActor(admin)).length).toBe(3);
+    // ADMIN holds no goods, so it has no work queue — it oversees through the dashboard.
+    expect(await svc.listPendingForActor(admin)).toEqual([]);
   });
 
   it('exports with date and origin filters', async () => {
@@ -243,20 +252,25 @@ describe('SupplyChainService', () => {
   });
 
   it('does not let currentStage regress when a duplicate/earlier stage is recorded', async () => {
-    const { admin, svc } = await setup(getDb());
-    const batch = await svc.createBatch(admin, sampleBatch);
-    await step(getDb(), admin, batch.id, 'HARVEST');
-    await step(getDb(), admin, batch.id, 'PROCESSING');
-    await step(getDb(), admin, batch.id, 'HARVEST');
-    expect((await svc.getBatch(admin, batch.id)).currentStage).toBe('PROCESSING');
+    const t = getDb();
+    const { tenant, farmer, processor, inspector, admin, svc } = await setup(t);
+    const exporter = await createActor(t, tenant, 'EXPORTER');
+    const batch = await svc.createBatch(farmer, coffeeCherry);
+    await step(t, farmer, batch.id, 'HARVEST', { data: { variety: 'ROBUSTA' }, assignNextTo: processor });
+    await step(t, processor, batch.id, 'PROCESSING', { assignNextTo: inspector });
+    await step(t, inspector, batch.id, 'QUALITY_CHECK', { data: { moisture: 12 }, assignNextTo: exporter });
+    await step(t, exporter, batch.id, 'CONTAINER_STUFFING');
+    // The exporter may also record the (earlier, optional) warehousing step: a back-fill, not a step back.
+    await step(t, exporter, batch.id, 'WAREHOUSING');
+    expect((await svc.getBatch(admin, batch.id)).currentStage).toBe('CONTAINER_STUFFING');
   });
 
   it('persists the anomalies introduced by a newly recorded event', async () => {
     const t = getDb();
-    const { admin, svc } = await setup(t);
-    const batch = await svc.createBatch(admin, sampleBatch);
-    await step(t, admin, batch.id, 'HARVEST');
-    await step(t, admin, batch.id, 'PACKAGING');
+    const { tenant, farmer, processor, admin, svc } = await setup(t);
+    const batch = await svc.createBatch(farmer, sampleBatch);
+    await step(t, farmer, batch.id, 'HARVEST', { assignNextTo: processor });
+    await step(t, processor, batch.id, 'PACKAGING', { assignNextTo: await createActor(t, tenant, 'DISTRIBUTOR') });
     const { items } = await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10 });
     expect(items.some((a) => a.type === 'STAGE_SKIPPED' && a.batchId === batch.id)).toBe(true);
   });
@@ -264,21 +278,24 @@ describe('SupplyChainService', () => {
   describe('concurrency', () => {
     it('keeps one linear chain under concurrent recordEvent calls on the same batch', async () => {
       const t = getDb();
-      const { admin, svc } = await setup(t);
-      const batch = await svc.createBatch(admin, sampleBatch);
+      const { farmer, processor, admin, svc } = await setup(t);
+      const batch = await svc.createBatch(farmer, sampleBatch);
+      // HARVEST, its hand-over and the acceptance: three events before the race.
+      await step(t, farmer, batch.id, 'HARVEST', { assignNextTo: processor });
 
+      // The mill fires five records at once (it keeps the lot: packing is also its job).
       const events = await Promise.all(
-        (['HARVEST', 'PROCESSING', 'QUALITY_CHECK', 'PACKAGING', 'DISTRIBUTION'] as const).map((stage) =>
-          svc.recordEvent(admin, { batchId: batch.id, stage, location: stage, data: STAGE_DATA[stage] }),
+        Array.from({ length: 5 }, (_, i) =>
+          svc.recordEvent(processor, { batchId: batch.id, stage: 'PROCESSING', location: `run ${i}`, data: STAGE_DATA.PROCESSING }),
         ),
       );
 
       const sorted = [...events].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
-      expect(sorted.map((e) => e.sequenceNumber)).toEqual([0, 1, 2, 3, 4]);
+      expect(sorted.map((e) => e.sequenceNumber)).toEqual([3, 4, 5, 6, 7]);
       for (let i = 1; i < sorted.length; i++) expect(sorted[i].prevHash).toBe(sorted[i - 1].hash);
 
       const head = await svc.getBatch(admin, batch.id);
-      expect(head).toMatchObject({ eventCount: 5, headHash: sorted[4].hash });
+      expect(head).toMatchObject({ eventCount: 8, headHash: sorted[4].hash });
     });
 
     it('a recall racing an event never loses either write (no lost update on the batch row)', async () => {

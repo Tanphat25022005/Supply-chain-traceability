@@ -77,8 +77,11 @@ jobs:
       - run: npm test
       - run: npm run coverage
       # The ABI/bytecode the apps use must come from this exact source.
+      # `hardhat coverage` leaves instrumented bytecode in artifacts/, so
+      # recompile cleanly before exporting.
       - name: Exported artifact is up to date
         run: |
+          npx hardhat compile --force
           npm run export-artifact
           git diff --exit-code -- ../backend/src/anchor/TraceAnchor.artifact.json ../frontend/src/lib/verify/traceAnchorAbi.ts
 

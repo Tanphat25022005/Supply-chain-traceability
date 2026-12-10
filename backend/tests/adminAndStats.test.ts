@@ -1,5 +1,6 @@
-import { ConflictError, ForbiddenError, NotFoundError } from '../src/errors';
-import { asAttacker, createActor, createTenant, sampleBatch, step, TestDb, useTestDatabase } from './helpers/testDb';
+import { Actor } from '../src/domain/types';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../src/errors';
+import { asAttacker, createActor, createTenant, harvestedLot, sampleBatch, step, TestDb, useTestDatabase } from './helpers/testDb';
 
 const getDb = useTestDatabase();
 
@@ -16,29 +17,31 @@ async function world(t: TestDb) {
 describe('StatsService (aggregated in SQL)', () => {
   it('computes overview, by-stage, by-day and by-origin for one tenant only', async () => {
     const t = getDb();
-    const { farmer, admin, processor } = await world(t);
+    const { tenant, farmer, admin, processor } = await world(t);
     const svc = t.ctx.supplyChainService;
 
     const a = await svc.createBatch(farmer, { ...sampleBatch, origin: 'Lâm Đồng' });
     const b = await svc.createBatch(farmer, { ...sampleBatch, origin: 'Lâm Đồng' });
-    const c = await svc.createBatch(admin, { ...sampleBatch, origin: 'Đắk Lắk' });
+    const c = await svc.createBatch(farmer, { ...sampleBatch, origin: 'Đắk Lắk' });
     await svc.recordEvent(farmer, { batchId: a.id, stage: 'HARVEST', location: 'x', assignNextTo: processor.id });
-    await svc.recordEvent(admin, { batchId: c.id, stage: 'HARVEST', location: 'x' });
-    await step(t, admin, c.id, 'PACKAGING'); // STAGE_SKIPPED (PROCESSING and the inspection)
+    await step(t, farmer, c.id, 'HARVEST', { location: 'x', assignNextTo: processor });
+    // Packed straight away → STAGE_SKIPPED (PROCESSING and the inspection); handed on, not yet accepted.
+    const distributor = await createActor(t, tenant, 'DISTRIBUTOR');
+    await svc.recordEvent(processor, { batchId: c.id, stage: 'PACKAGING', location: 'x', data: { packageType: 'BAG_60KG', packageCount: 10 }, assignNextTo: distributor.id });
     await svc.recallBatch(admin, b.id, 'test');
 
     // Noise in another tenant must not leak into any number.
-    const outsider = await createActor(t, await createTenant(t), 'ADMIN');
-    const foreign = await svc.createBatch(outsider, sampleBatch);
-    await svc.recordEvent(outsider, { batchId: foreign.id, stage: 'HARVEST', location: 'x' });
+    const elsewhere = await createTenant(t);
+    await harvestedLot(t, await createActor(t, elsewhere, 'FARMER'), await createActor(t, elsewhere, 'PROCESSOR'));
 
     const stats = t.ctx.statsService;
     expect(await stats.overview(farmer.tenantId)).toEqual({
       totalBatches: 3,
       activeBatches: 2,
       recalledBatches: 1,
-      // HARVEST + its pending hand-over, HARVEST + PACKAGING, and the RECALL — all ledger events.
-      totalEvents: 5,
+      // a: HARVEST + its pending hand-over; c: HARVEST, hand-over, acceptance, PACKAGING, its
+      // pending hand-over; b: the RECALL — all ledger events.
+      totalEvents: 8,
       anomalyCount: 1,
       openAnomalyCount: 1,
     });
@@ -142,11 +145,11 @@ describe('AdminService', () => {
 
   it('returns an actor detail with the batches they created, hold, or touched', async () => {
     const t = getDb();
-    const { farmer, processor, admin } = await world(t);
+    const { farmer, otherFarmer, processor, admin } = await world(t);
     const svc = t.ctx.supplyChainService;
     const created = await svc.createBatch(farmer, sampleBatch);
     await step(t, farmer, created.id, 'HARVEST', { assignNextTo: processor }); // handed over and accepted
-    await svc.createBatch(admin, sampleBatch); // unrelated to the processor
+    await svc.createBatch(otherFarmer, sampleBatch); // unrelated to the processor
 
     const detail = await t.ctx.adminService.getActorDetail(processor.id, admin);
     expect(detail.batches.map((b) => b.id)).toEqual([created.id]); // via current custody
@@ -169,34 +172,113 @@ describe('AdminService', () => {
     await expect(admins.setActorRole(admin, outsider.id, 'ADMIN')).rejects.toThrow(NotFoundError);
   });
 
-  it('resolves an anomaly once; a second resolve is a conflict', async () => {
-    const t = getDb();
-    const { admin } = await world(t);
-    const batch = await t.ctx.supplyChainService.createBatch(admin, sampleBatch);
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-    await t.ctx.supplyChainService.recordEvent(admin, { batchId: batch.id, stage: 'HARVEST', location: 'x' });
-    const [anomaly] = (await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10 })).items;
+  describe('closing an alert (migration 020)', () => {
+    const why = { resolution: 'EXPLAINED' as const, reason: 'Ghi trùng do mất sóng, đã đối chiếu phiếu cân gốc' };
 
-    await expect(t.ctx.adminService.resolveAnomaly(admin, anomaly.id)).resolves.toMatchObject({
-      resolved: true,
-      resolvedBy: admin.id,
+    /** The mill records PROCESSING twice — a DUPLICATE_STAGE alert on the second, recorded by `w.processor`. */
+    async function duplicate(t: TestDb, w: Awaited<ReturnType<typeof world>>) {
+      const batch = await t.ctx.supplyChainService.createBatch(w.farmer, sampleBatch);
+      await step(t, w.farmer, batch.id, 'HARVEST', { assignNextTo: w.processor });
+      await step(t, w.processor, batch.id, 'PROCESSING');
+      await step(t, w.processor, batch.id, 'PROCESSING');
+      const [anomaly] = (await t.ctx.adminService.listAnomalies(w.admin, { page: 1, pageSize: 10 })).items;
+      expect(anomaly).toMatchObject({ type: 'DUPLICATE_STAGE' });
+      return { batch, anomaly };
+    }
+
+    it('takes a reason, writes it into the hash chain, and closes only once', async () => {
+      const t = getDb();
+      const w = await world(t);
+      const { tenant, admin } = w;
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { batch, anomaly } = await duplicate(t, w);
+
+      const resolved = await t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why);
+      expect(resolved).toMatchObject({ resolved: true, resolvedBy: reviewer.id, resolution: 'EXPLAINED', resolutionReason: why.reason });
+      expect(resolved.resolveEventId).toBeDefined();
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why)).rejects.toThrow(ConflictError);
+
+      const trace = await t.ctx.traceService.trace(batch.id, 'forward', reviewer);
+      const last = trace.events[trace.events.length - 1];
+      expect(last).toMatchObject({ id: resolved.resolveEventId, kind: 'ANOMALY_RESOLVED', actorId: reviewer.id, stage: 'PROCESSING' });
+      expect(last.data).toMatchObject({ anomalyId: anomaly.id, anomalyType: 'DUPLICATE_STAGE', resolution: 'EXPLAINED', reason: why.reason });
+      expect(trace.isValid).toBe(true);
+
+      const open = await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false });
+      expect(open.total).toBe(0);
+
+      // The consumer sees that there was an alert and that it was explained — not the reason itself.
+      const pub = await t.ctx.traceService.publicTrace(batch.id);
+      expect(pub).toMatchObject({ hasAnomalies: false, anomalySummary: { total: 1, open: 0, resolved: 1 } });
+      const step = pub.journey.find((s) => s.kind === 'ANOMALY_RESOLVED');
+      expect(step?.details).toEqual({ anomalyType: 'DUPLICATE_STAGE', resolution: 'EXPLAINED' });
     });
-    await expect(t.ctx.adminService.resolveAnomaly(admin, anomaly.id)).rejects.toThrow(ConflictError);
 
-    const open = await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false });
-    expect(open.total).toBe(0);
+    it('refuses a missing or too-short reason', async () => {
+      const t = getDb();
+      const w = await world(t);
+      const { tenant, admin } = w;
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { anomaly } = await duplicate(t, w);
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, { resolution: 'FALSE_POSITIVE', reason: '' })).rejects.toThrow(ValidationError);
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, { resolution: 'FALSE_POSITIVE', reason: '   ok, fine   ' })).rejects.toThrow(
+        ValidationError,
+      );
+      expect((await t.ctx.adminService.listAnomalies(admin, { page: 1, pageSize: 10, resolved: false })).total).toBe(1);
+    });
+
+    it('whoever recorded the flagged event cannot close the alert on it', async () => {
+      const t = getDb();
+      const w = await world(t);
+      const { anomaly } = await duplicate(t, w);
+      // The mill's recorder is later made an admin: still not the one to close an alert on their own record.
+      const promoted = await t.ctx.adminService.setActorRole(w.admin, w.processor.id, 'ADMIN');
+      await expect(t.ctx.adminService.resolveAnomaly(promoted, anomaly.id, why)).rejects.toThrow(ForbiddenError);
+    });
+
+    it('works on a recalled lot too — closing an alert is about the record, not the goods', async () => {
+      const t = getDb();
+      const w = await world(t);
+      const { tenant, admin } = w;
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { batch, anomaly } = await duplicate(t, w);
+      await t.ctx.supplyChainService.recallBatch(admin, batch.id, 'test');
+      await expect(t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why)).resolves.toMatchObject({ resolved: true });
+      // ...but the recalled lot still takes no ordinary event.
+      await expect(
+        t.ctx.supplyChainService.recordEvent(w.processor, { batchId: batch.id, stage: 'PROCESSING', location: 'x', data: { method: 'WET' } }),
+      ).rejects.toThrow();
+    });
+
+    it('the database refuses a resolution without its ledger event, and any change once resolved', async () => {
+      const t = getDb();
+      const w = await world(t);
+      const { tenant } = w;
+      const reviewer = await createActor(t, tenant, 'ADMIN');
+      const { anomaly } = await duplicate(t, w);
+      const asApp = (sql: string, params: unknown[]) => t.db.withTenant(tenant.id, () => t.db.query(sql, params));
+
+      await expect(
+        asApp('UPDATE anomalies SET resolved = true, resolved_by = $2, resolved_at = now() WHERE id = $1', [anomaly.id, reviewer.id]),
+      ).rejects.toThrow(/ledger event|resolution/);
+      const resolved = await t.ctx.adminService.resolveAnomaly(reviewer, anomaly.id, why);
+      await expect(asApp("UPDATE anomalies SET resolution_reason = 'rewritten afterwards, quietly' WHERE id = $1", [anomaly.id])).rejects.toThrow(
+        /already resolved/,
+      );
+      expect(resolved.resolutionReason).toBe(why.reason);
+    });
   });
 
   describe('integrity scan', () => {
     async function twoBatches(t: TestDb) {
       const w = await world(t);
       const svc = t.ctx.supplyChainService;
-      const edited = await svc.createBatch(w.admin, { ...sampleBatch, productName: 'edited' });
-      const truncated = await svc.createBatch(w.admin, { ...sampleBatch, productName: 'truncated' });
-      const clean = await svc.createBatch(w.admin, { ...sampleBatch, productName: 'clean' });
+      const edited = await svc.createBatch(w.farmer, { ...sampleBatch, productName: 'edited' });
+      const truncated = await svc.createBatch(w.farmer, { ...sampleBatch, productName: 'truncated' });
+      const clean = await svc.createBatch(w.farmer, { ...sampleBatch, productName: 'clean' });
       for (const b of [edited, truncated, clean]) {
-        await step(t, w.admin, b.id, 'HARVEST', { location: 'x' });
-        await step(t, w.admin, b.id, 'PROCESSING', { location: 'y' });
+        await step(t, w.farmer, b.id, 'HARVEST', { location: 'x', assignNextTo: w.processor });
+        await step(t, w.processor, b.id, 'PROCESSING', { location: 'y' });
       }
       return { ...w, edited, truncated, clean };
     }
@@ -224,7 +306,7 @@ describe('AdminService', () => {
       const { admin, edited } = await twoBatches(t);
       await asAttacker(t, "UPDATE trace_events SET location = 'forged' WHERE batch_id = $1", [edited.id]);
       const [first] = await t.ctx.adminService.scanForTamperedChains();
-      await t.ctx.adminService.resolveAnomaly(admin, first.id);
+      await t.ctx.adminService.resolveAnomaly(admin, first.id, { resolution: 'CORRECTED', reason: 'Đã khôi phục dữ liệu từ bản sao lưu' });
       expect(await t.ctx.adminService.scanForTamperedChains()).toHaveLength(1);
     });
 
