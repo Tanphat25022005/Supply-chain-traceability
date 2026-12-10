@@ -84,7 +84,7 @@ export default function HandOffPanel({
   const holder = batch.assignedToActorId ?? me.id
   const rejected = batch.status === 'REJECTED'
   if (!rules || (batch.status !== 'ACTIVE' && !rejected)) return null
-  if (holder !== me.id && me.role !== 'ADMIN') return null
+  if (holder !== me.id) return null
   if (!rejected && rules.isFinal(batch.currentStage)) return null
   const position = rules.position(batch.currentStage)
   const nextSteps = rules.nextCandidates(position, batch)

@@ -87,10 +87,10 @@ export class WorkflowRules {
     return roles.size > 0 && [...roles].every((r) => r === 'IMPORTER')
   }
 
-  /** The steps this role may record next on this lot (ADMIN: any next step). Receipt steps belong to the buyer's link. */
+  /** The steps this role may record next on this lot (none for ADMIN, which records no step). Receipt steps belong to the buyer's link. */
   recordable(batch: Pick<Batch, 'currentStage' | 'metadata'>, role: ActorRole): WorkflowStep[] {
     return this.nextCandidates(this.position(batch.currentStage), batch).filter(
-      (s) => this.kind(s.stage) !== 'RECEIPT' && (role === 'ADMIN' || s.roles.includes(role)),
+      (s) => this.kind(s.stage) !== 'RECEIPT' && s.roles.includes(role),
     )
   }
 
@@ -228,7 +228,6 @@ export function canActOn(actor: Pick<Actor, 'id' | 'role'>, batch: Batch, catalo
   if (batch.status !== 'ACTIVE') return false
   const rules = catalog?.rules(batch.workflowId)
   if (!rules || rules.isFinal(batch.currentStage)) return false
-  if (actor.role === 'ADMIN') return true
   if (batch.assignedToActorId && batch.assignedToActorId !== actor.id) return false
   return rules.recordable(batch, actor.role).length > 0
 }

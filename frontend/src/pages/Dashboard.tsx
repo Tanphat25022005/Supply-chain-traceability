@@ -171,7 +171,7 @@ export default function Dashboard() {
   const [pending, setPending] = useState<Batch[] | null>(null)
 
   const isAdmin = actor?.role === 'ADMIN'
-  const canCreate = actor?.role === 'FARMER' || isAdmin
+  const canCreate = actor?.role === 'FARMER'
   const showAttention = isAdmin || actor?.role === 'INSPECTOR'
 
   useEffect(() => {

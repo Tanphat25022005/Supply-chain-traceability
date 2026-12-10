@@ -320,7 +320,9 @@ export default function BatchDetail() {
   const openHold = custody?.holds.find((h) => !h.releasedAt)
   const remaining = remainingOf(batch)
   const holder = batch.assignedToActorId ?? actor?.id
-  const canHandleRejected = !!actor && batch.status === 'REJECTED' && (actor.role === 'ADMIN' || holder === actor.id)
+  // The holder reworks or downgrades a rejected lot; oversight (admin, inspector) may also order it destroyed.
+  const holdsRejected = !!actor && batch.status === 'REJECTED' && holder === actor.id
+  const canHandleRejected = holdsRejected || (!!actor && batch.status === 'REJECTED' && oversight)
   const atExport = !!batch.currentStage && rules?.kind(batch.currentStage) === 'EXPORT' && batch.status === 'ACTIVE'
   const exportData = atExport ? [...events].reverse().find((e) => e.kind === 'OBSERVE' && e.stage === batch.currentStage)?.data : undefined
   const stopped = ['RECALLED', 'DESTROYED', 'REJECTED', 'ON_HOLD', 'CONSUMED'].includes(batch.status)
@@ -380,12 +382,16 @@ export default function BatchDetail() {
             </div>
             {canHandleRejected && (
               <div className="flex flex-wrap gap-2">
-                <Link to={`/lots/transform?kind=REWORK&lotId=${batch.id}`} className={buttonClass('secondary', 'sm')}>
-                  <Recycle className="w-3.5 h-3.5" /> Chế biến lại
-                </Link>
-                <Link to={`/lots/transform?kind=DOWNGRADE&lotId=${batch.id}`} className={buttonClass('secondary', 'sm')}>
-                  Hạ loại
-                </Link>
+                {holdsRejected && (
+                  <>
+                    <Link to={`/lots/transform?kind=REWORK&lotId=${batch.id}`} className={buttonClass('secondary', 'sm')}>
+                      <Recycle className="w-3.5 h-3.5" /> Chế biến lại
+                    </Link>
+                    <Link to={`/lots/transform?kind=DOWNGRADE&lotId=${batch.id}`} className={buttonClass('secondary', 'sm')}>
+                      Hạ loại
+                    </Link>
+                  </>
+                )}
                 <button type="button" onClick={() => setDialog('dispose')} className={buttonClass('danger', 'sm')}>
                   <Trash2 className="w-3.5 h-3.5" /> Huỷ lô…
                 </button>
@@ -492,7 +498,7 @@ export default function BatchDetail() {
               <HandOffPanel batch={batch} actors={actors} custody={custody} me={actor} onDone={() => done('Đã cập nhật bàn giao.')} />
             )}
 
-            {atExport && (actor?.role === 'EXPORTER' || actor?.role === 'ADMIN') && (
+            {atExport && actor?.role === 'EXPORTER' && (
               <ReceiptLinkPanel batchId={batch.id} importerName={typeof exportData?.importerName === 'string' ? exportData.importerName : undefined} />
             )}
 

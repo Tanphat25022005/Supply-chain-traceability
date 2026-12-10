@@ -72,7 +72,8 @@ export default function NewBatch() {
       .filter((g) => g.types.length > 0)
   }, [catalog, typeSearch])
 
-  if (actor && actor.role !== 'FARMER' && !isAdmin) return <Navigate to="/tasks" replace />
+  // Only the grower starts a lot (ADMIN handles no goods).
+  if (actor && actor.role !== 'FARMER') return <Navigate to={isAdmin ? '/dashboard' : '/tasks'} replace />
 
   const chooseType = (id: string) => {
     setProductTypeId(id)

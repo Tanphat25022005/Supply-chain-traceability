@@ -35,9 +35,10 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
 // One entry point for doing work: "Việc cần làm". Recording an event is
 // always "process THIS batch", reached from the queue or a batch page — not a
 // free-floating form competing for attention in the nav.
-const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; end?: boolean; adminOnly?: boolean; badge?: boolean }> = [
+const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; end?: boolean; adminOnly?: boolean; notForAdmin?: boolean; badge?: boolean }> = [
   { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, end: true },
-  { to: '/tasks', label: 'Việc cần làm', icon: ListChecks, badge: true },
+  // ADMIN holds no goods, so it has no work queue.
+  { to: '/tasks', label: 'Việc cần làm', icon: ListChecks, badge: true, notForAdmin: true },
   { to: '/plots', label: 'Vùng trồng', icon: MapPinned },
   { to: '/actors', label: 'Đối tác', icon: Users },
   { to: '/reports', label: 'Báo cáo', icon: BarChart3 },
@@ -71,7 +72,7 @@ export default function NavBar() {
       </span>
     ) : null
 
-  const items = NAV_ITEMS.filter((i) => !i.adminOnly || isAdmin)
+  const items = NAV_ITEMS.filter((i) => (!i.adminOnly || isAdmin) && !(i.notForAdmin && isAdmin))
 
   return (
     <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-20">

@@ -46,8 +46,8 @@ export default function TaskQueue() {
     [batches],
   )
   const actorsById = useMemo(() => new Map(actors.map((a) => [a.id, a])), [actors])
-  const canCreate = actor?.role === 'FARMER' || actor?.role === 'ADMIN'
-  const canTransform = ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR', 'ADMIN'].includes(actor?.role ?? '')
+  const canCreate = actor?.role === 'FARMER'
+  const canTransform = ['COLLECTOR', 'PROCESSOR', 'WAREHOUSE', 'EXPORTER', 'DISTRIBUTOR'].includes(actor?.role ?? '')
   const nothing = batches?.length === 0 && incoming.length === 0
 
   return (
@@ -55,7 +55,11 @@ export default function TaskQueue() {
       <main className="page-container space-y-5">
         <PageHeader
           title="Việc cần làm"
-          subtitle={actor?.role === 'ADMIN' ? 'Mọi lô hàng đang chờ trong không gian làm việc.' : 'Hàng được bàn giao cho bạn và các lô bạn đang giữ.'}
+          subtitle={
+            actor?.role === 'ADMIN'
+              ? 'Quản trị viên không giữ hàng nên không có việc xử lý lô. Theo dõi lô hàng ở Tổng quan và Bất thường.'
+              : 'Hàng được bàn giao cho bạn và các lô bạn đang giữ.'
+          }
           action={
             (canCreate || canTransform) && (
               <div className="flex gap-2 flex-wrap">

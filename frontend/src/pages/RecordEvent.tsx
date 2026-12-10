@@ -56,14 +56,11 @@ export default function RecordEvent() {
     actorsApi.list().then(setActors).catch(() => {})
   }, [batchId])
 
-  // Steps this person may record now. An ADMIN may also back-fill any step of the workflow.
+  // Steps this person may record now (ADMIN records none: it oversees, it does not handle goods).
   const options = useMemo(() => {
     if (!batch || !rules || !actor) return []
-    const next = rules.recordable(batch, actor.role).map((s) => s.stage)
-    if (!isAdmin) return next
-    const rest = rules.steps.map((s) => s.stage).filter((s) => !next.includes(s) && rules.kind(s) !== 'RECEIPT')
-    return [...next, ...rest]
-  }, [batch, rules, actor, isAdmin])
+    return rules.recordable(batch, actor.role).map((s) => s.stage)
+  }, [batch, rules, actor])
 
   useEffect(() => {
     if (!stage && options.length > 0) setStage(options[0])
@@ -82,7 +79,7 @@ export default function RecordEvent() {
 
   if (!batchId) {
     // No batch picked: creators start a new one, everyone else goes to their queue.
-    return <Navigate to={actor?.role === 'FARMER' || isAdmin ? '/batches/new' : '/tasks'} replace />
+    return <Navigate to={actor?.role === 'FARMER' ? '/batches/new' : isAdmin ? '/dashboard' : '/tasks'} replace />
   }
 
   const category = batch ? catalog?.categoryOf(batch) : undefined
@@ -96,7 +93,7 @@ export default function RecordEvent() {
   const nextRoles = rules && batch ? [...rules.rolesForNext(stagePos, batch)] : []
   const canDoNextMyself = !!actor && nextRoles.includes(actor.role)
   const needsHandoff = isAdvancing && !failing && !finalStep && !external
-  const handoffRequired = needsHandoff && !isAdmin && !canDoNextMyself
+  const handoffRequired = needsHandoff && !canDoNextMyself
   const nextLabel = rules?.nextCandidates(stagePos, batch ?? undefined).map((s) => catalog!.stageLabel(s.stage).toLowerCase()).join(' hoặc ')
   const skipped = batch && rules && stage ? rules.skippedRequired(batch, stage) : []
 
@@ -268,11 +265,6 @@ export default function RecordEvent() {
                   Không thể ghi: phải ghi khâu bắt buộc {skipped.map((s) => catalog.stageLabel(s.stage)).join(', ')} trước.
                 </p>
               )}
-              {isAdmin && skipped.length === 0 && !isAdvancing && (
-                <p className="text-xs text-amber-600 dark:text-amber-400 -mt-2">
-                  Ghi lại khâu đã qua sẽ tạo cảnh báo bất thường — chỉ dùng để bổ sung dữ liệu.
-                </p>
-              )}
 
               <StageFieldsInput fields={fields} values={values} onChange={setValues} />
 
@@ -329,9 +321,14 @@ export default function RecordEvent() {
                   actors={actors}
                   value={assignNextTo}
                   onChange={onHandoffChange}
-                  isAdmin={isAdmin}
+                  isAdmin={false}
                   required={handoffRequired}
                   excludeId={batch.assignedToActorId ?? actor.id}
+                  selfHint={
+                    !failing && canDoNextMyself
+                      ? `Bạn tự làm được khâu tiếp theo (${nextLabel}) — để trống thì lô vẫn ở lại với bạn.`
+                      : undefined
+                  }
                 />
               )}
               {isAdvancing && external && (

@@ -50,7 +50,8 @@ describe('workflow rules in the browser (mirror of backend/src/domain/workflow.t
     expect(canActOn({ id: 'p-1', role: 'PROCESSOR' }, atHarvest, catalog)).toBe(true)
     expect(canActOn({ id: 'p-2', role: 'PROCESSOR' }, atHarvest, catalog)).toBe(false) // handed to someone else
     expect(canActOn({ id: 'p-1', role: 'INSPECTOR' }, atHarvest, catalog)).toBe(false) // not their step
-    expect(canActOn({ id: 'a-1', role: 'ADMIN' }, atHarvest, catalog)).toBe(true)
+    expect(canActOn({ id: 'a-1', role: 'ADMIN' }, atHarvest, catalog)).toBe(false) // ADMIN records no step
+    expect(rules.recordable(atHarvest, 'ADMIN')).toEqual([])
     for (const status of ['IN_TRANSIT', 'ON_HOLD', 'REJECTED', 'RECALLED'] as const) {
       expect(canActOn({ id: 'p-1', role: 'PROCESSOR' }, { ...atHarvest, status }, catalog)).toBe(false)
     }
